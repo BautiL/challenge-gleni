@@ -4,3 +4,15 @@ backend/app/.venv/*
 backend/app/pyproject.toml
 AGENTS.md
 docs/service-layer-design.md
+__pycache__/
+*.py[cod]
+*$py.class
+frontend/node_modules
+frontend/dist
+frontend/dist-ssr
+frontend/*.local
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+frontend/*.log
+frontend/.DS_Store
