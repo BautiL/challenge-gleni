@@ -1,0 +1,595 @@
+"""Agent orchestrator: the use case that runs one chat turn end to end.
+
+The orchestrator owns the turn lifecycle: it appends the user message, drives
+the LLM/tool loop, persists intermediate state at explicit transaction
+boundaries and yields transport-agnostic service events. It never talks HTTP,
+SSE, LangChain or SQLAlchemy directly.
+
+Two entry points coexist:
+
+* ``prepare``/``stream`` keep working with an externally supplied unit of work
+  (unit tests and non-HTTP callers);
+* ``handle_user_message`` opens its own turn scope from a ``TurnScopeFactory``
+  so the database session lives exactly as long as the HTTP stream.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass
+
+from app.application.services.capabilities import resolve_capabilities
+from app.application.services.events import (
+    AgentEvent,
+    DoneEvent,
+    ErrorEvent,
+    TokenEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
+from app.application.services.history import HistoryPolicy
+from app.application.services.turn_scope import TurnScopeFactory
+from app.domain import (
+    AgentProfile,
+    Conversation,
+    GeoLocation,
+    HouseholdProfile,
+    LLMPort,
+    LLMStreamCompleted,
+    LLMTextDelta,
+    Message,
+    Role,
+    Scope,
+    ToolCapability,
+    ToolExecutionContext,
+    ToolExecutionResult,
+    ToolExecutorPort,
+    ToolInvocation,
+    UnitOfWork,
+)
+from app.domain.exceptions import (
+    AgentProfileNotFoundError,
+    ConversationAccessDeniedError,
+    ConversationNotFoundError,
+    LLMProviderError,
+)
+
+MAX_ITERATIONS = 5
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PreparedTurn:
+    """Everything the streaming phase needs, validated before the HTTP stream opens."""
+
+    conversation: Conversation
+    profile: AgentProfile
+    allowed_capabilities: tuple[ToolCapability, ...]
+    system_prompt: str
+
+
+class AgentOrchestrator:
+    """Runs the LLM/tool loop for one conversation turn."""
+
+    def __init__(
+        self,
+        *,
+        llm: LLMPort,
+        user_scopes: Iterable[Scope],
+        unit_of_work: UnitOfWork | None = None,
+        tool_executor: ToolExecutorPort | None = None,
+        turn_scope_factory: TurnScopeFactory | None = None,
+        max_iterations: int = MAX_ITERATIONS,
+        history_policy: HistoryPolicy | None = None,
+    ) -> None:
+        if max_iterations < 1:
+            raise ValueError(f"max_iterations must be at least 1, got {max_iterations}")
+        if turn_scope_factory is None and (
+            unit_of_work is None or tool_executor is None
+        ):
+            raise ValueError(
+                "Provide either turn_scope_factory or both unit_of_work and tool_executor"
+            )
+        self._unit_of_work = unit_of_work
+        self._tool_executor = tool_executor
+        self._turn_scope_factory = turn_scope_factory
+        self._llm = llm
+        self._user_scopes = frozenset(user_scopes)
+        self._max_iterations = max_iterations
+        self._history_policy = history_policy or HistoryPolicy()
+
+    async def prepare(
+        self,
+        conversation_id: int,
+        *,
+        expected_user_id: int | None = None,
+        location: GeoLocation | None = None,
+        household: HouseholdProfile | None = None,
+    ) -> PreparedTurn:
+        """Load the conversation and profile, and resolve the authorized tools.
+
+        Args:
+            conversation_id: aggregate to load.
+            expected_user_id: when provided, ownership is verified.
+            location: optional per-turn override of the adopter's location.
+            household: optional per-turn override of the household profile.
+
+        Raises:
+            ConversationNotFoundError: if the conversation does not exist.
+            ConversationAccessDeniedError: if it belongs to another user.
+            AgentProfileNotFoundError: if its agent profile does not exist.
+        """
+        return await self._prepare(
+            self._require_unit_of_work(),
+            conversation_id,
+            expected_user_id=expected_user_id,
+            location=location,
+            household=household,
+        )
+
+    async def stream(
+        self, turn: PreparedTurn, user_content: str
+    ) -> AsyncIterator[AgentEvent]:
+        """Persist the user message and stream the assistant turn.
+
+        Cancellation or client disconnection rolls back whatever was not yet
+        committed; previously committed messages are preserved.
+        """
+        inner = self._stream_guarded(
+            turn,
+            user_content,
+            self._require_unit_of_work(),
+            self._require_tool_executor(),
+        )
+        try:
+            async for event in inner:
+                yield event
+        finally:
+            await inner.aclose()
+
+    async def handle_user_message(
+        self,
+        conversation_id: int,
+        user_content: str,
+        *,
+        user_id: int,
+        location: GeoLocation | None = None,
+        household: HouseholdProfile | None = None,
+    ) -> AsyncIterator[AgentEvent]:
+        """Run one turn end to end, opening and closing its database scope.
+
+        When the orchestrator was built with a ``turn_scope_factory`` the
+        session lives until the iterator is closed, which is exactly the
+        lifetime of an SSE response. Ownership is checked before anything is
+        written, and the terminal event is always ``done`` or ``error``.
+        """
+        if not user_content or not user_content.strip():
+            yield ErrorEvent(
+                code="INVALID_REQUEST",
+                message="El contenido del mensaje no puede estar vacío.",
+            )
+            return
+
+        if self._turn_scope_factory is None:
+            unit_of_work = self._require_unit_of_work()
+            tool_executor = self._require_tool_executor()
+            try:
+                turn = await self._prepare(
+                    unit_of_work,
+                    conversation_id,
+                    expected_user_id=user_id,
+                    location=location,
+                    household=household,
+                )
+            except ConversationNotFoundError as exc:
+                yield ErrorEvent(code="CONVERSATION_NOT_FOUND", message=str(exc))
+                return
+            except ConversationAccessDeniedError as exc:
+                yield ErrorEvent(code="ACCESS_DENIED", message=str(exc))
+                return
+            except AgentProfileNotFoundError as exc:
+                yield ErrorEvent(code="AGENT_PROFILE_NOT_FOUND", message=str(exc))
+                return
+            inner = self._stream_guarded(
+                turn, user_content, unit_of_work, tool_executor
+            )
+            try:
+                async for event in inner:
+                    yield event
+            finally:
+                await inner.aclose()
+            return
+
+        try:
+            async with self._turn_scope_factory() as scope:
+                turn = await self._prepare(
+                    scope.unit_of_work,
+                    conversation_id,
+                    expected_user_id=user_id,
+                    location=location,
+                    household=household,
+                )
+                inner = self._stream_guarded(
+                    turn,
+                    user_content,
+                    scope.unit_of_work,
+                    scope.tool_executor,
+                )
+                try:
+                    async for event in inner:
+                        yield event
+                finally:
+                    await inner.aclose()
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
+        except ConversationNotFoundError as exc:
+            yield ErrorEvent(code="CONVERSATION_NOT_FOUND", message=str(exc))
+        except ConversationAccessDeniedError as exc:
+            yield ErrorEvent(code="ACCESS_DENIED", message=str(exc))
+        except AgentProfileNotFoundError as exc:
+            yield ErrorEvent(code="AGENT_PROFILE_NOT_FOUND", message=str(exc))
+        except Exception as exc:  # never end a started stream without a terminal event
+            logger.exception("Unexpected failure while opening a turn")
+            yield ErrorEvent(
+                code="INTERNAL_ERROR",
+                message=f"Error interno al procesar el turno: {exc}",
+            )
+
+    async def _prepare(
+        self,
+        unit_of_work: UnitOfWork,
+        conversation_id: int,
+        *,
+        expected_user_id: int | None = None,
+        location: GeoLocation | None = None,
+        household: HouseholdProfile | None = None,
+    ) -> PreparedTurn:
+        conversation = await unit_of_work.conversations.find_by_id(conversation_id)
+        if conversation is None:
+            raise ConversationNotFoundError(conversation_id)
+        if expected_user_id is not None and conversation.user_id != expected_user_id:
+            raise ConversationAccessDeniedError(conversation_id, expected_user_id)
+
+        # Per-turn context updates are applied to the aggregate and persisted
+        # with the user message in TX1. Coordinates never reach the model.
+        if location is not None:
+            conversation.update_location(location)
+        if household is not None:
+            conversation.update_household(household)
+
+        profile = await unit_of_work.agent_profiles.find_by_id(
+            conversation.agent_profile_id
+        )
+        if profile is None:
+            raise AgentProfileNotFoundError(conversation.agent_profile_id)
+
+        allowed_capabilities = tuple(
+            capability
+            for capability in resolve_capabilities(
+                capability.name for capability in profile.capabilities
+            )
+            if capability.is_authorized(self._user_scopes)
+        )
+        return PreparedTurn(
+            conversation=conversation,
+            profile=profile,
+            allowed_capabilities=allowed_capabilities,
+            system_prompt=self._build_system_prompt(profile, conversation),
+        )
+
+    async def _stream_guarded(
+        self,
+        turn: PreparedTurn,
+        user_content: str,
+        unit_of_work: UnitOfWork,
+        tool_executor: ToolExecutorPort,
+    ) -> AsyncIterator[AgentEvent]:
+        try:
+            async for event in self._stream_turn(
+                turn, user_content, unit_of_work, tool_executor
+            ):
+                yield event
+        except (asyncio.CancelledError, GeneratorExit):
+            await unit_of_work.rollback()
+            raise
+        except ConversationNotFoundError as exc:
+            await unit_of_work.rollback()
+            yield ErrorEvent(code="CONVERSATION_NOT_FOUND", message=str(exc))
+        except ConversationAccessDeniedError as exc:
+            await unit_of_work.rollback()
+            yield ErrorEvent(code="ACCESS_DENIED", message=str(exc))
+        except AgentProfileNotFoundError as exc:
+            await unit_of_work.rollback()
+            yield ErrorEvent(code="AGENT_PROFILE_NOT_FOUND", message=str(exc))
+        except LLMProviderError as exc:
+            await unit_of_work.rollback()
+            yield ErrorEvent(
+                code="LLM_PROVIDER_ERROR",
+                message=str(exc) or "El proveedor de LLM falló durante la respuesta.",
+            )
+        except Exception as exc:  # never end a started stream without a terminal event
+            logger.exception("Unexpected failure while processing a turn")
+            await unit_of_work.rollback()
+            yield ErrorEvent(
+                code="INTERNAL_ERROR",
+                message=f"Error interno al procesar el turno: {exc}",
+            )
+
+    async def _stream_turn(
+        self,
+        turn: PreparedTurn,
+        user_content: str,
+        unit_of_work: UnitOfWork,
+        tool_executor: ToolExecutorPort,
+    ) -> AsyncIterator[AgentEvent]:
+        conversation = turn.conversation
+        conversation_id = conversation.id
+        if conversation_id is None:
+            raise ValueError("A prepared conversation must have an identifier")
+
+        conversation.add_message(
+            Message(
+                sequence_number=conversation.next_sequence_number(),
+                role=Role.USER,
+                content=user_content,
+            )
+        )
+        await self._persist(unit_of_work, conversation)
+
+        for iteration in range(1, self._max_iterations + 1):
+            assistant_text = ""
+            completed: LLMStreamCompleted | None = None
+
+            try:
+                async for event in self._llm.stream(
+                    profile=turn.profile,
+                    messages=self._build_llm_messages(turn, conversation),
+                    tools=turn.allowed_capabilities,
+                ):
+                    if isinstance(event, LLMTextDelta):
+                        assistant_text += event.text
+                        yield TokenEvent(text=event.text)
+                    elif isinstance(event, LLMStreamCompleted):
+                        completed = event
+            except LLMProviderError as exc:
+                await self._persist_partial_assistant(
+                    unit_of_work, conversation, assistant_text
+                )
+                yield ErrorEvent(
+                    code="LLM_PROVIDER_ERROR",
+                    message=str(exc) or "El proveedor de LLM falló durante la respuesta.",
+                )
+                return
+            except Exception as exc:  # defensive: adapters should raise LLMProviderError
+                await self._persist_partial_assistant(
+                    unit_of_work, conversation, assistant_text
+                )
+                yield ErrorEvent(
+                    code="LLM_PROVIDER_ERROR",
+                    message=f"Fallo inesperado del proveedor de LLM: {exc}",
+                )
+                return
+
+            if completed is None:
+                await self._persist_partial_assistant(
+                    unit_of_work, conversation, assistant_text
+                )
+                yield ErrorEvent(
+                    code="LLM_PROVIDER_ERROR",
+                    message="El proveedor cerró el stream sin completar la respuesta.",
+                )
+                return
+
+            assistant = Message(
+                sequence_number=conversation.next_sequence_number(),
+                role=Role.ASSISTANT,
+                content=assistant_text or None,
+                token_usage=completed.token_usage,
+                tool_invocations=[
+                    ToolInvocation(
+                        tool_call_id=tool_call.tool_call_id,
+                        tool_name=tool_call.tool_name,
+                        arguments=dict(tool_call.arguments),
+                    )
+                    for tool_call in completed.tool_calls
+                ],
+            )
+            conversation.add_message(assistant)
+            await self._persist(unit_of_work, conversation)
+
+            if not completed.tool_calls:
+                yield DoneEvent(
+                    conversation_id=conversation_id,
+                    message_id=assistant.id,
+                    token_usage=completed.token_usage,
+                )
+                return
+
+            if iteration == self._max_iterations:
+                await self._reject_exhausted_tools(
+                    unit_of_work, conversation, assistant
+                )
+                yield ErrorEvent(
+                    code="MAX_ITERATIONS_EXCEEDED",
+                    message=(
+                        "El agente superó el número máximo de iteraciones de herramientas "
+                        "sin producir una respuesta final."
+                    ),
+                )
+                return
+
+            for invocation in assistant.tool_invocations:
+                yield ToolCallEvent(
+                    tool_call_id=invocation.tool_call_id,
+                    tool_name=invocation.tool_name,
+                    arguments=dict(invocation.arguments),
+                )
+
+            results = await self._execute_tools(tool_executor, assistant, conversation)
+            for invocation, result in results:
+                if result.succeeded:
+                    invocation.complete(result.output, result.latency_ms)
+                else:
+                    invocation.fail(result.output, result.latency_ms)
+
+            for invocation, result in results:
+                conversation.add_message(
+                    Message(
+                        sequence_number=conversation.next_sequence_number(),
+                        role=Role.TOOL,
+                        tool_call_id=invocation.tool_call_id,
+                        content=json.dumps(result.output, ensure_ascii=False, default=str),
+                    )
+                )
+            await self._persist(unit_of_work, conversation)
+
+            for invocation, result in results:
+                yield ToolResultEvent(
+                    tool_call_id=invocation.tool_call_id,
+                    tool_name=invocation.tool_name,
+                    status=invocation.status,
+                    output=result.output,
+                    latency_ms=result.latency_ms,
+                )
+
+    @staticmethod
+    def _build_system_prompt(profile: AgentProfile, conversation: Conversation) -> str:
+        """Compose the system prompt from the profile, rolling summary and city.
+
+        Coordinates and household details are deliberately excluded: they only
+        travel to the ``ToolExecutionContext``, never to the model.
+        """
+        parts = [profile.system_prompt.strip()]
+        if conversation.rolling_summary:
+            parts.append(
+                "Resumen de la conversación hasta ahora:\n"
+                + conversation.rolling_summary.strip()
+            )
+        location = conversation.adopter_context.location
+        if location is not None and location.neighborhood_or_city:
+            parts.append(f"El adoptante se encuentra en {location.neighborhood_or_city}.")
+        return "\n\n".join(part for part in parts if part)
+
+    def _build_llm_messages(
+        self, turn: PreparedTurn, conversation: Conversation
+    ) -> list[Message]:
+        system_message = Message(
+            sequence_number=0,
+            role=Role.SYSTEM,
+            content=turn.system_prompt,
+        )
+        return [system_message, *self._history_policy.trim(conversation.messages)]
+
+    async def _execute_tools(
+        self,
+        tool_executor: ToolExecutorPort,
+        assistant: Message,
+        conversation: Conversation,
+    ) -> list[tuple[ToolInvocation, ToolExecutionResult]]:
+        """Run every requested tool concurrently and return results in call order."""
+        context = ToolExecutionContext(
+            location=conversation.adopter_context.location,
+            household=conversation.adopter_context.household,
+        )
+        invocations = assistant.tool_invocations
+        results = await asyncio.gather(
+            *(self._execute_one(tool_executor, invocation, context) for invocation in invocations)
+        )
+        return list(zip(invocations, results, strict=True))
+
+    @staticmethod
+    async def _execute_one(
+        tool_executor: ToolExecutorPort,
+        invocation: ToolInvocation,
+        context: ToolExecutionContext,
+    ) -> ToolExecutionResult:
+        try:
+            return await tool_executor.execute(invocation, context)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # defensive: the port contract forbids raising
+            return ToolExecutionResult.failure(
+                "TOOL_EXECUTION_ERROR",
+                str(exc) or f"La herramienta '{invocation.tool_name}' falló.",
+            )
+
+    async def _reject_exhausted_tools(
+        self,
+        unit_of_work: UnitOfWork,
+        conversation: Conversation,
+        assistant: Message,
+    ) -> None:
+        for invocation in assistant.tool_invocations:
+            invocation.reject()
+        for invocation in assistant.tool_invocations:
+            conversation.add_message(
+                Message(
+                    sequence_number=conversation.next_sequence_number(),
+                    role=Role.TOOL,
+                    tool_call_id=invocation.tool_call_id,
+                    content=json.dumps(
+                        {
+                            "error": "MAX_ITERATIONS_EXCEEDED",
+                            "message": (
+                                "Se alcanzó el límite de iteraciones de herramientas; "
+                                "la llamada no fue ejecutada."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+        await self._persist(unit_of_work, conversation)
+
+    async def _persist(
+        self, unit_of_work: UnitOfWork, conversation: Conversation
+    ) -> None:
+        try:
+            await unit_of_work.conversations.update(conversation)
+            await unit_of_work.commit()
+        except Exception:
+            await unit_of_work.rollback()
+            raise
+
+    async def _persist_partial_assistant(
+        self,
+        unit_of_work: UnitOfWork,
+        conversation: Conversation,
+        text: str,
+    ) -> None:
+        """Best-effort persistence of text received before a provider failure."""
+        await unit_of_work.rollback()
+        if not text.strip():
+            return
+        try:
+            conversation.add_message(
+                Message(
+                    sequence_number=conversation.next_sequence_number(),
+                    role=Role.ASSISTANT,
+                    content=text,
+                )
+            )
+            await unit_of_work.conversations.update(conversation)
+            await unit_of_work.commit()
+        except Exception:
+            await unit_of_work.rollback()
+
+    def _require_unit_of_work(self) -> UnitOfWork:
+        if self._unit_of_work is None:
+            raise RuntimeError(
+                "This orchestrator was built with a turn_scope_factory; "
+                "use handle_user_message() instead of prepare()/stream()."
+            )
+        return self._unit_of_work
+
+    def _require_tool_executor(self) -> ToolExecutorPort:
+        if self._tool_executor is None:
+            raise RuntimeError(
+                "This orchestrator was built with a turn_scope_factory; "
+                "use handle_user_message() instead of prepare()/stream()."
+            )
+        return self._tool_executor

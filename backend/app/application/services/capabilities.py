@@ -1,0 +1,124 @@
+"""Code registry of the tool capabilities exposed to the model.
+
+The database only stores capability *names* on an ``AgentProfile`` (see R4 in
+``docs/service-layer-design.md``); descriptions, JSON schemas and required
+scopes live here so they can never drift from the executor implementation.
+"""
+
+from collections.abc import Iterable
+from typing import Any
+
+from app.domain import Scope, Species, ToolCapability
+
+_SPECIES_VALUES: list[str | None] = [species.value for species in Species] + [None]
+
+FIND_ADOPTION_CENTERS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "radius_meters": {
+            "type": ["integer", "null"],
+            "description": "Radio de búsqueda en metros. null usa 5000.",
+        },
+        "limit": {
+            "type": ["integer", "null"],
+            "description": "Número máximo de centros. null usa 5.",
+        },
+        "open_now": {
+            "type": ["boolean", "null"],
+            "description": "true limita a centros abiertos ahora. null no filtra.",
+        },
+    },
+    "required": ["radius_meters", "limit", "open_now"],
+    "additionalProperties": False,
+}
+
+LIST_SOCIAL_ACCOUNTS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "zone": {
+            "type": ["string", "null"],
+            "description": "Ciudad o barrio. null usa la ubicación de la sesión si existe.",
+        },
+        "species": {
+            "type": ["string", "null"],
+            "enum": _SPECIES_VALUES,
+            "description": "Especie de interés. null no filtra.",
+        },
+    },
+    "required": ["zone", "species"],
+    "additionalProperties": False,
+}
+
+QUERY_PET_CARE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "description": "Consulta en lenguaje natural sobre el cuidado de una mascota.",
+        },
+        "species": {
+            "type": ["string", "null"],
+            "enum": _SPECIES_VALUES,
+            "description": "Especie de interés. null no filtra.",
+        },
+    },
+    "required": ["query", "species"],
+    "additionalProperties": False,
+}
+
+FIND_ADOPTION_CENTERS = ToolCapability(
+    name="find_adoption_centers",
+    description=(
+        "Busca centros de adopción cerca de la ubicación del adoptante. "
+        "Devuelve nombre, dirección, distancia, horario y enlace de mapas."
+    ),
+    parameters_schema=FIND_ADOPTION_CENTERS_SCHEMA,
+    required_scopes=frozenset({Scope.FIND_ADOPTION_CENTERS}),
+)
+
+LIST_SOCIAL_ACCOUNTS = ToolCapability(
+    name="list_social_accounts",
+    description=(
+        "Lista cuentas de redes sociales verificadas que publican mascotas en "
+        "adopción para una zona y especie."
+    ),
+    parameters_schema=LIST_SOCIAL_ACCOUNTS_SCHEMA,
+    required_scopes=frozenset({Scope.LIST_SOCIAL_ACCOUNTS}),
+)
+
+QUERY_PET_CARE = ToolCapability(
+    name="query_pet_care",
+    description=(
+        "Consulta la base de conocimiento de cuidado de mascotas. El perfil del "
+        "hogar se inyecta automáticamente desde la sesión."
+    ),
+    parameters_schema=QUERY_PET_CARE_SCHEMA,
+    required_scopes=frozenset({Scope.QUERY_PET_CARE}),
+)
+
+CAPABILITY_REGISTRY: dict[str, ToolCapability] = {
+    capability.name: capability
+    for capability in (
+        FIND_ADOPTION_CENTERS,
+        LIST_SOCIAL_ACCOUNTS,
+        QUERY_PET_CARE,
+    )
+}
+
+
+def resolve_capabilities(names: Iterable[str]) -> list[ToolCapability]:
+    """Resolve persisted capability names against the code registry.
+
+    Unknown names are ignored so a profile can reference a capability that has
+    been removed without breaking the whole turn.
+    """
+    resolved: list[ToolCapability] = []
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            continue
+        capability = CAPABILITY_REGISTRY.get(name)
+        if capability is not None:
+            resolved.append(capability)
+            seen.add(name)
+    return resolved
