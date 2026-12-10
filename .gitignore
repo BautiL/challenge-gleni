@@ -1,0 +1,6 @@
+.vscode
+backend/app/.env
+backend/app/.venv/*
+backend/app/pyproject.toml
+AGENTS.md
+docs/service-layer-design.md
