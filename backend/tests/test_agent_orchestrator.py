@@ -1,0 +1,465 @@
+"""Unit tests for ``AgentOrchestrator`` using in-memory fakes."""
+
+import json
+import unittest
+
+from app.application.services.agent_orchestrator import AgentOrchestrator
+from app.application.services.events import (
+    DoneEvent,
+    ErrorEvent,
+    TokenEvent,
+    ToolResultEvent,
+)
+from app.application.services.history import HistoryPolicy
+from app.domain import (
+    AdopterContext,
+    AgentProfile,
+    Conversation,
+    GeoLocation,
+    HouseholdProfile,
+    LLMProviderError,
+    LLMStreamCompleted,
+    LLMTextDelta,
+    LLMToolCall,
+    Message,
+    Role,
+    Scope,
+    ToolCapability,
+    ToolExecutionResult,
+    ToolInvocation,
+    ToolInvocationStatus,
+)
+from app.domain.enums import DwellingType
+from app.domain.exceptions import AgentProfileNotFoundError, ConversationNotFoundError
+from tests.fakes import (
+    BarrierToolExecutor,
+    FakeLLM,
+    FakeToolExecutor,
+    InMemoryAgentProfileRepository,
+    InMemoryConversationRepository,
+    InMemoryUnitOfWork,
+)
+
+
+def _build_profile() -> AgentProfile:
+    return AgentProfile(
+        id=1,
+        name="adoption-agent",
+        system_prompt="Eres un asistente de adopción responsable.",
+        model_name="gpt-4o",
+        capabilities=[
+            ToolCapability(name="find_adoption_centers", description=""),
+            ToolCapability(name="list_social_accounts", description=""),
+            ToolCapability(name="query_pet_care", description=""),
+        ],
+    )
+
+
+def _build_conversation(
+    *,
+    context: AdopterContext | None = None,
+    messages: list[Message] | None = None,
+) -> Conversation:
+    return Conversation(
+        id=1,
+        user_id=7,
+        agent_profile_id=1,
+        adopter_context=context or AdopterContext(),
+        messages=list(messages or []),
+    )
+
+
+def _build_orchestrator(
+    *,
+    scripts,
+    conversation: Conversation,
+    tool_executor=None,
+    max_iterations: int = 5,
+):
+    unit_of_work = InMemoryUnitOfWork(
+        conversations=InMemoryConversationRepository([conversation]),
+        agent_profiles=InMemoryAgentProfileRepository([_build_profile()]),
+    )
+    llm = FakeLLM(scripts)
+    executor = tool_executor or FakeToolExecutor()
+    orchestrator = AgentOrchestrator(
+        unit_of_work=unit_of_work,
+        llm=llm,
+        tool_executor=executor,
+        user_scopes=tuple(Scope),
+        max_iterations=max_iterations,
+    )
+    return orchestrator, unit_of_work, llm, executor
+
+
+class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_simple_answer_streams_tokens_and_done(self) -> None:
+        conversation = _build_conversation()
+        orchestrator, unit_of_work, _, _ = _build_orchestrator(
+            scripts=[
+                [LLMTextDelta("Hola"), LLMTextDelta(" mundo"), LLMStreamCompleted()]
+            ],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [event async for event in orchestrator.stream(turn, "Busco un gato")]
+
+        self.assertEqual(
+            [type(event) for event in events], [TokenEvent, TokenEvent, DoneEvent]
+        )
+        self.assertEqual(events[0].text, "Hola")
+        self.assertEqual(events[1].text, " mundo")
+        done = events[-1]
+        self.assertEqual(done.conversation_id, 1)
+        self.assertEqual(
+            [message.role for message in conversation.messages],
+            [Role.USER, Role.ASSISTANT],
+        )
+        self.assertEqual(conversation.messages[1].content, "Hola mundo")
+        self.assertEqual(done.message_id, conversation.messages[1].id)
+        self.assertEqual(unit_of_work.commits, 2)
+
+    async def test_tool_round_persists_tool_message_and_continues(self) -> None:
+        tool_call = LLMToolCall(
+            tool_call_id="call_1",
+            tool_name="find_adoption_centers",
+            arguments={"radius_meters": 1000, "limit": 3, "open_now": None},
+        )
+        executor = FakeToolExecutor(
+            {
+                "find_adoption_centers": ToolExecutionResult(
+                    succeeded=True,
+                    output={"centers": [], "count": 0},
+                    latency_ms=12,
+                )
+            }
+        )
+        conversation = _build_conversation()
+        orchestrator, unit_of_work, llm, _ = _build_orchestrator(
+            scripts=[
+                [LLMTextDelta("Buscando."), LLMStreamCompleted(tool_calls=(tool_call,))],
+                [LLMTextDelta("Listo."), LLMStreamCompleted()],
+            ],
+            conversation=conversation,
+            tool_executor=executor,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [event async for event in orchestrator.stream(turn, "Busca centros")]
+
+        self.assertTrue(any(isinstance(event, ToolResultEvent) for event in events))
+        self.assertEqual(
+            [message.role for message in conversation.messages],
+            [Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT],
+        )
+        assistant = conversation.messages[1]
+        self.assertEqual(len(assistant.tool_invocations), 1)
+        self.assertEqual(
+            assistant.tool_invocations[0].status, ToolInvocationStatus.EXECUTED
+        )
+        self.assertEqual(
+            assistant.tool_invocations[0].output_payload,
+            {"centers": [], "count": 0},
+        )
+        self.assertEqual(conversation.messages[2].tool_call_id, "call_1")
+        self.assertEqual(
+            json.loads(conversation.messages[2].content),
+            {"centers": [], "count": 0},
+        )
+        self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(unit_of_work.commits, 4)
+
+    async def test_max_iterations_rejects_pending_tools_and_emits_error(self) -> None:
+        conversation = _build_conversation()
+        scripts = [
+            [
+                LLMStreamCompleted(
+                    tool_calls=(
+                        LLMToolCall(
+                            tool_call_id=f"call_{iteration}",
+                            tool_name="find_adoption_centers",
+                            arguments={
+                                "radius_meters": None,
+                                "limit": None,
+                                "open_now": None,
+                            },
+                        ),
+                    )
+                )
+            ]
+            for iteration in range(1, 6)
+        ]
+        orchestrator, unit_of_work, llm, executor = _build_orchestrator(
+            scripts=scripts,
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [event async for event in orchestrator.stream(turn, "Busca")]
+
+        self.assertEqual(len(llm.calls), 5)
+        self.assertIsInstance(events[-1], ErrorEvent)
+        self.assertEqual(events[-1].code, "MAX_ITERATIONS_EXCEEDED")
+        self.assertEqual(len(executor.invocations), 4)
+
+        assistants = [
+            message for message in conversation.messages if message.role == Role.ASSISTANT
+        ]
+        self.assertEqual(len(assistants), 5)
+        self.assertEqual(
+            assistants[0].tool_invocations[0].status, ToolInvocationStatus.EXECUTED
+        )
+        self.assertEqual(
+            assistants[-1].tool_invocations[0].status, ToolInvocationStatus.REJECTED
+        )
+
+        tool_messages = [
+            message for message in conversation.messages if message.role == Role.TOOL
+        ]
+        self.assertEqual(len(tool_messages), 5)
+        self.assertEqual(
+            json.loads(tool_messages[-1].content)["error"], "MAX_ITERATIONS_EXCEEDED"
+        )
+
+        # Every assistant tool call is followed by its TOOL result, so the
+        # history sent to the model stays valid.
+        for index, message in enumerate(conversation.messages):
+            if message.role == Role.ASSISTANT and message.tool_invocations:
+                following = conversation.messages[index + 1]
+                self.assertEqual(following.role, Role.TOOL)
+                self.assertEqual(
+                    following.tool_call_id,
+                    message.tool_invocations[0].tool_call_id,
+                )
+
+        self.assertEqual(unit_of_work.commits, 11)
+
+    async def test_provider_error_mid_stream_persists_partial_text(self) -> None:
+        conversation = _build_conversation()
+        orchestrator, unit_of_work, _, _ = _build_orchestrator(
+            scripts=[[LLMTextDelta("Parcial"), LLMProviderError("boom")]],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [event async for event in orchestrator.stream(turn, "Hola")]
+
+        self.assertEqual([type(event) for event in events], [TokenEvent, ErrorEvent])
+        self.assertEqual(events[-1].code, "LLM_PROVIDER_ERROR")
+        self.assertEqual(conversation.messages[-1].role, Role.ASSISTANT)
+        self.assertEqual(conversation.messages[-1].content, "Parcial")
+        self.assertEqual(unit_of_work.commits, 2)
+        self.assertGreaterEqual(unit_of_work.rollbacks, 1)
+
+    async def test_tools_execute_concurrently(self) -> None:
+        conversation = _build_conversation()
+        tool_calls = (
+            LLMToolCall(
+                tool_call_id="c1",
+                tool_name="list_social_accounts",
+                arguments={"zone": None, "species": None},
+            ),
+            LLMToolCall(
+                tool_call_id="c2",
+                tool_name="query_pet_care",
+                arguments={"query": "gato", "species": None},
+            ),
+        )
+        executor = BarrierToolExecutor(expected=2, timeout=1.0)
+        orchestrator, _, _, _ = _build_orchestrator(
+            scripts=[
+                [LLMStreamCompleted(tool_calls=tool_calls)],
+                [LLMStreamCompleted()],
+            ],
+            conversation=conversation,
+            tool_executor=executor,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [event async for event in orchestrator.stream(turn, "Hola")]
+
+        results = [event for event in events if isinstance(event, ToolResultEvent)]
+        self.assertEqual(len(results), 2)
+        self.assertTrue(
+            all(result.status == ToolInvocationStatus.EXECUTED for result in results)
+        )
+
+    async def test_session_context_is_injected_only_into_tool_execution(self) -> None:
+        context = AdopterContext(
+            location=GeoLocation(19.4326, -99.1332, "CDMX"),
+            household=HouseholdProfile(
+                dwelling_type=DwellingType.LARGE_APARTMENT,
+                has_children=True,
+                has_other_pets=False,
+                daily_hours_alone=6,
+            ),
+        )
+        conversation = _build_conversation(context=context)
+        tool_call = LLMToolCall(
+            tool_call_id="c1",
+            tool_name="query_pet_care",
+            arguments={"query": "gato", "species": "CAT"},
+        )
+        executor = FakeToolExecutor()
+        orchestrator, _, llm, _ = _build_orchestrator(
+            scripts=[
+                [LLMStreamCompleted(tool_calls=(tool_call,))],
+                [LLMStreamCompleted()],
+            ],
+            conversation=conversation,
+            tool_executor=executor,
+        )
+
+        turn = await orchestrator.prepare(1)
+        _ = [event async for event in orchestrator.stream(turn, "Hola")]
+
+        self.assertEqual(executor.contexts[0].location, context.location)
+        self.assertEqual(executor.contexts[0].household, context.household)
+
+        system_message = llm.calls[0]["messages"][0]
+        self.assertEqual(system_message.role, Role.SYSTEM)
+        self.assertIn("CDMX", system_message.content)
+        self.assertNotIn("19.4326", system_message.content)
+
+    async def test_client_disconnect_rolls_back(self) -> None:
+        conversation = _build_conversation()
+        orchestrator, unit_of_work, _, _ = _build_orchestrator(
+            scripts=[
+                [LLMTextDelta("Hola"), LLMTextDelta(" mundo"), LLMStreamCompleted()]
+            ],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        stream = orchestrator.stream(turn, "Hola")
+        first = await stream.__anext__()
+        self.assertEqual(first, TokenEvent("Hola"))
+        await stream.aclose()
+
+        self.assertGreaterEqual(unit_of_work.rollbacks, 1)
+
+
+class _FailingCommitUnitOfWork(InMemoryUnitOfWork):
+    async def commit(self) -> None:
+        raise RuntimeError("database is down")
+
+
+class AgentOrchestratorPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_persistence_failure_emits_terminal_error(self) -> None:
+        conversation = _build_conversation()
+        unit_of_work = _FailingCommitUnitOfWork(
+            conversations=InMemoryConversationRepository([conversation]),
+            agent_profiles=InMemoryAgentProfileRepository([_build_profile()]),
+        )
+        orchestrator = AgentOrchestrator(
+            unit_of_work=unit_of_work,
+            llm=FakeLLM([[LLMStreamCompleted()]]),
+            tool_executor=FakeToolExecutor(),
+            user_scopes=tuple(Scope),
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [event async for event in orchestrator.stream(turn, "Hola")]
+
+        self.assertIsInstance(events[-1], ErrorEvent)
+        self.assertEqual(events[-1].code, "INTERNAL_ERROR")
+        self.assertGreaterEqual(unit_of_work.rollbacks, 1)
+
+
+class AgentOrchestratorPrepareTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prepare_raises_for_unknown_conversation(self) -> None:
+        orchestrator = AgentOrchestrator(
+            unit_of_work=InMemoryUnitOfWork(),
+            llm=FakeLLM([[LLMStreamCompleted()]]),
+            tool_executor=FakeToolExecutor(),
+            user_scopes=tuple(Scope),
+        )
+
+        with self.assertRaises(ConversationNotFoundError):
+            await orchestrator.prepare(999)
+
+    async def test_prepare_raises_for_unknown_profile(self) -> None:
+        conversation = Conversation(id=1, user_id=7, agent_profile_id=99)
+        orchestrator = AgentOrchestrator(
+            unit_of_work=InMemoryUnitOfWork(
+                conversations=InMemoryConversationRepository([conversation]),
+                agent_profiles=InMemoryAgentProfileRepository(),
+            ),
+            llm=FakeLLM([[LLMStreamCompleted()]]),
+            tool_executor=FakeToolExecutor(),
+            user_scopes=tuple(Scope),
+        )
+
+        with self.assertRaises(AgentProfileNotFoundError):
+            await orchestrator.prepare(1)
+
+    async def test_prepare_filters_capabilities_by_scope(self) -> None:
+        conversation = _build_conversation()
+        orchestrator = AgentOrchestrator(
+            unit_of_work=InMemoryUnitOfWork(
+                conversations=InMemoryConversationRepository([conversation]),
+                agent_profiles=InMemoryAgentProfileRepository([_build_profile()]),
+            ),
+            llm=FakeLLM([[LLMStreamCompleted()]]),
+            tool_executor=FakeToolExecutor(),
+            user_scopes=(Scope.QUERY_PET_CARE,),
+        )
+
+        turn = await orchestrator.prepare(1)
+
+        self.assertEqual(
+            [capability.name for capability in turn.allowed_capabilities],
+            ["query_pet_care"],
+        )
+
+
+class HistoryPolicyTests(unittest.TestCase):
+    def test_keeps_only_the_last_messages(self) -> None:
+        messages = [
+            Message(sequence_number=index, role=Role.USER, content=str(index))
+            for index in range(1, 26)
+        ]
+
+        trimmed = HistoryPolicy(max_messages=20).trim(messages)
+
+        self.assertEqual(len(trimmed), 20)
+        self.assertEqual(trimmed[0].sequence_number, 6)
+
+    def test_does_not_start_with_an_orphan_tool_message(self) -> None:
+        messages = [
+            Message(sequence_number=1, role=Role.USER, content="q"),
+            Message(
+                sequence_number=2,
+                role=Role.ASSISTANT,
+                tool_invocations=[ToolInvocation("c1", "query_pet_care", {})],
+            ),
+            Message(sequence_number=3, role=Role.TOOL, tool_call_id="c1", content="{}"),
+            Message(sequence_number=4, role=Role.USER, content="q2"),
+        ]
+
+        trimmed = HistoryPolicy(max_messages=2).trim(messages)
+
+        self.assertEqual([message.sequence_number for message in trimmed], [2, 3, 4])
+
+    def test_drops_trailing_assistant_without_tool_results(self) -> None:
+        messages = [
+            Message(sequence_number=1, role=Role.USER, content="q"),
+            Message(
+                sequence_number=2,
+                role=Role.ASSISTANT,
+                tool_invocations=[ToolInvocation("c1", "query_pet_care", {})],
+            ),
+        ]
+
+        trimmed = HistoryPolicy(max_messages=20).trim(messages)
+
+        self.assertEqual([message.sequence_number for message in trimmed], [1])
+
+    def test_rejects_invalid_window(self) -> None:
+        with self.assertRaises(ValueError):
+            HistoryPolicy(max_messages=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
