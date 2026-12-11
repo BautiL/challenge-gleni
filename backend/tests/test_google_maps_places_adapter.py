@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -24,6 +25,18 @@ class _FakeClient:
     ) -> httpx.Response:
         self.calls.append({"url": url, "json": json, "headers": headers})
         return self.response
+
+
+class _SequenceClient:
+    def __init__(self, responses: list[httpx.Response]) -> None:
+        self.responses = iter(responses)
+        self.calls = 0
+
+    async def post(
+        self, url: str, *, json: dict[str, Any], headers: dict[str, str]
+    ) -> httpx.Response:
+        self.calls += 1
+        return next(self.responses)
 
 
 def _place(
@@ -125,6 +138,31 @@ class GoogleMapsPlacesAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(VeterinaryProviderError):
             await adapter.find_nearby(_ORIGIN, 5000, 5)
+
+    async def test_rate_limit_retries_then_returns_provider_error(self) -> None:
+        client = _SequenceClient(
+            [
+                httpx.Response(429, headers={"Retry-After": "0"}),
+                httpx.Response(429, headers={"Retry-After": "0"}),
+                httpx.Response(429, headers={"Retry-After": "0"}),
+            ]
+        )
+        adapter = GoogleMapsPlacesAdapter(
+            api_key="test-key",
+            max_retries=2,
+            client=client,  # type: ignore[arg-type]
+        )
+
+        with patch(
+            "app.infrastructure.http_retry.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            with self.assertRaisesRegex(
+                VeterinaryProviderError, "rate limit exceeded"
+            ):
+                await adapter.find_nearby(_ORIGIN, 5000, 5)
+
+        self.assertEqual(client.calls, 3)
 
     async def test_missing_api_key_raises_domain_error(self) -> None:
         adapter = GoogleMapsPlacesAdapter(api_key="")
