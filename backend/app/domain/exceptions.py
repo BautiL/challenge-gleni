@@ -45,6 +45,10 @@ class VeterinaryProviderError(DomainError):
     """The external veterinary provider (e.g. Google Places) failed."""
 
 
+class LocationProviderError(DomainError):
+    """The external location provider failed to resolve coordinates."""
+
+
 class SocialSearchProviderError(DomainError):
     """The external social-account search provider failed."""
 

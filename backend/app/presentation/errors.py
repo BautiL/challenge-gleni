@@ -17,6 +17,7 @@ from app.domain.exceptions import (
     ConversationAccessDeniedError,
     ConversationNotFoundError,
     LLMProviderError,
+    LocationProviderError,
     VeterinaryProviderError,
 )
 
@@ -58,6 +59,13 @@ async def _veterinary_provider_error(
     return _json_error(502, str(exc))
 
 
+async def _location_provider_error(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    logger.error("Location provider failure: %s", exc)
+    return _json_error(502, str(exc))
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Attach the domain-to-HTTP translations to the application."""
     app.add_exception_handler(ConversationNotFoundError, _conversation_not_found)
@@ -69,3 +77,4 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(
         VeterinaryProviderError, _veterinary_provider_error
     )
+    app.add_exception_handler(LocationProviderError, _location_provider_error)

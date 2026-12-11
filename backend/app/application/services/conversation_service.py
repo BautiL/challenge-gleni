@@ -16,6 +16,7 @@ from app.domain import (
     Conversation,
     GeoLocation,
     HouseholdProfile,
+    LocationResolverPort,
     UnitOfWork,
 )
 from app.domain.exceptions import (
@@ -47,11 +48,13 @@ class ConversationService:
         unit_of_work_factory: UnitOfWorkFactory,
         *,
         default_agent_profile_name: str,
+        location_resolver: LocationResolverPort | None = None,
     ) -> None:
         if not default_agent_profile_name.strip():
             raise ValueError("default_agent_profile_name must not be empty")
         self._unit_of_work_factory = unit_of_work_factory
         self._default_agent_profile_name = default_agent_profile_name.strip()
+        self._location_resolver = location_resolver
 
     async def create_conversation(
         self,
@@ -113,11 +116,24 @@ class ConversationService:
         if not patch.set_location and not patch.set_household:
             raise ValueError("The context patch does not contain any field to update")
 
+        location = patch.location
+        if (
+            patch.set_location
+            and location is not None
+            and not (location.neighborhood_or_city or "").strip()
+            and self._location_resolver is not None
+        ):
+            neighborhood_or_city = await self._location_resolver.resolve(location)
+            location = replace(
+                location,
+                neighborhood_or_city=neighborhood_or_city,
+            )
+
         async with self._unit_of_work_factory() as unit_of_work:
             conversation = await self._load_owned(unit_of_work, conversation_id, user_id)
             context = conversation.adopter_context
             if patch.set_location:
-                context = replace(context, location=patch.location)
+                context = replace(context, location=location)
             if patch.set_household:
                 context = replace(context, household=patch.household)
             conversation.adopter_context = context

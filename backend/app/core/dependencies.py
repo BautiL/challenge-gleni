@@ -31,6 +31,7 @@ from app.core.config import settings
 from app.core.database import async_session_factory, database_engine
 from app.domain import (
     LLMPort,
+    LocationResolverPort,
     SocialAccountSearchPort,
     Scope,
     ToolExecutorPort,
@@ -39,6 +40,7 @@ from app.domain import (
 )
 from app.infrastructure.ai.langchain_openai_adapter import LangChainOpenAIAdapter
 from app.infrastructure.ai.tool_executor import PetAdoptionToolExecutor
+from app.infrastructure.maps.google_geocoding_adapter import GoogleGeocodingAdapter
 from app.infrastructure.maps.google_maps_places_adapter import GoogleMapsPlacesAdapter
 from app.infrastructure.search import (
     TavilyPetCareSearchAdapter,
@@ -102,6 +104,18 @@ def get_veterinary_clinic_finder() -> VeterinaryClinicFinderPort | None:
     if not settings.google_maps_api_key.strip():
         return None
     return GoogleMapsPlacesAdapter(
+        api_key=settings.google_maps_api_key,
+        timeout_seconds=settings.google_maps_timeout_seconds,
+        language_code=settings.google_maps_language_code,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_location_resolver() -> LocationResolverPort | None:
+    """Build the Google reverse-geocoding adapter when configured."""
+    if not settings.google_maps_api_key.strip():
+        return None
+    return GoogleGeocodingAdapter(
         api_key=settings.google_maps_api_key,
         timeout_seconds=settings.google_maps_timeout_seconds,
         language_code=settings.google_maps_language_code,
@@ -201,11 +215,15 @@ def get_conversation_service(
     unit_of_work_factory: Annotated[
         UnitOfWorkFactory, Depends(get_unit_of_work_factory)
     ],
+    location_resolver: Annotated[
+        LocationResolverPort | None, Depends(get_location_resolver)
+    ],
 ) -> ConversationService:
     """Wire the conversation use cases with a lazy unit of work."""
     return ConversationService(
         unit_of_work_factory,
         default_agent_profile_name=settings.default_agent_profile_name,
+        location_resolver=location_resolver,
     )
 
 

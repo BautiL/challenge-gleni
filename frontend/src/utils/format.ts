@@ -25,5 +25,5 @@ export function describeLocation(location: GeoLocation | null): string {
   ) {
     return location.neighborhood_or_city;
   }
-  return `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`;
+  return 'Ubicación compartida';
 }
