@@ -4,7 +4,6 @@ import asyncio
 import unittest
 
 from app.domain import (
-    AdoptionCenter,
     CareGuideline,
     GeoLocation,
     HouseholdProfile,
@@ -12,19 +11,21 @@ from app.domain import (
     Species,
     ToolExecutionContext,
     ToolInvocation,
+    VeterinaryClinic,
 )
 from app.domain.enums import DwellingType, SocialPlatform
+from app.domain.exceptions import VeterinaryProviderError
 from app.infrastructure.ai.tool_executor import PetAdoptionToolExecutor
 
 
 class FakeFinder:
-    def __init__(self, centers=()) -> None:
-        self.centers = list(centers)
+    def __init__(self, clinics=()) -> None:
+        self.clinics = list(clinics)
         self.calls = []
 
     async def find_nearby(self, location, radius_meters, limit):
         self.calls.append((location, radius_meters, limit))
-        return self.centers[:limit]
+        return self.clinics[:limit]
 
 
 class FakeSocialAccounts:
@@ -35,6 +36,16 @@ class FakeSocialAccounts:
     async def find_by_zone_and_species(self, zone, species):
         self.calls.append((zone, species))
         return self.accounts
+
+
+class FakeSocialSearch:
+    def __init__(self, accounts=()) -> None:
+        self.accounts = list(accounts)
+        self.calls = []
+
+    async def search_accounts(self, zone, species, limit):
+        self.calls.append((zone, species, limit))
+        return self.accounts[:limit]
 
 
 class FakePetCare:
@@ -51,23 +62,25 @@ def _executor(
     *,
     finder=None,
     accounts=None,
+    social_search=None,
     knowledge=None,
 ) -> PetAdoptionToolExecutor:
     return PetAdoptionToolExecutor(
         social_accounts=accounts or FakeSocialAccounts(),
+        social_account_search=social_search,
         pet_care_knowledge=knowledge or FakePetCare(),
-        adoption_center_finder=finder,
+        veterinary_clinic_finder=finder,
     )
 
 
-class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
+class FindVeterinariansTests(unittest.IsolatedAsyncioTestCase):
     async def test_requires_session_location(self) -> None:
         executor = _executor(finder=FakeFinder())
 
         result = await executor.execute(
             ToolInvocation(
                 tool_call_id="c1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 arguments={"radius_meters": None, "limit": None, "open_now": None},
             ),
             ToolExecutionContext(),
@@ -82,7 +95,7 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
         result = await executor.execute(
             ToolInvocation(
                 tool_call_id="c1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 arguments={"radius_meters": None, "limit": None, "open_now": None},
             ),
             ToolExecutionContext(location=GeoLocation(19.4, -99.1, "CDMX")),
@@ -91,9 +104,35 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.succeeded)
         self.assertEqual(result.output["error"], "FINDER_UNAVAILABLE")
 
-    async def test_maps_centers_and_filters_open_now(self) -> None:
+    async def test_logs_veterinary_provider_failures(self) -> None:
+        class FailingFinder:
+            async def find_nearby(self, location, radius_meters, limit):
+                raise VeterinaryProviderError(
+                    "Google Places returned HTTP 403: API key rejected"
+                )
+
+        executor = _executor(finder=FailingFinder())
+        invocation = ToolInvocation(
+            tool_call_id="c1",
+            tool_name="find_veterinarians",
+            arguments={"radius_meters": None, "limit": None, "open_now": None},
+        )
+
+        with self.assertLogs(
+            "app.infrastructure.ai.tool_executor", level="WARNING"
+        ) as captured_logs:
+            result = await executor.execute(
+                invocation,
+                ToolExecutionContext(location=GeoLocation(19.4, -99.1, "CDMX")),
+            )
+
+        self.assertFalse(result.succeeded)
+        self.assertIn("Google Places returned HTTP 403", result.output["message"])
+        self.assertIn("Google Places returned HTTP 403", captured_logs.output[0])
+
+    async def test_maps_veterinarians_and_filters_open_now(self) -> None:
         location = GeoLocation(19.4, -99.1, "CDMX")
-        open_center = AdoptionCenter(
+        open_clinic = VeterinaryClinic(
             external_place_id="p1",
             name="Patitas",
             address="Calle 1",
@@ -104,7 +143,7 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
             rating=4.5,
             phone_number="555",
         )
-        closed_center = AdoptionCenter(
+        closed_clinic = VeterinaryClinic(
             external_place_id="p2",
             name="Huellitas",
             address="Calle 2",
@@ -113,13 +152,13 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
             maps_url="https://maps/2",
             is_open_now=False,
         )
-        finder = FakeFinder([open_center, closed_center])
+        finder = FakeFinder([open_clinic, closed_clinic])
         executor = _executor(finder=finder)
 
         result = await executor.execute(
             ToolInvocation(
                 tool_call_id="c1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 arguments={"radius_meters": 1000, "limit": 5, "open_now": True},
             ),
             ToolExecutionContext(location=location),
@@ -127,8 +166,8 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result.succeeded)
         self.assertEqual(result.output["count"], 1)
-        self.assertEqual(result.output["centers"][0]["name"], "Patitas")
-        self.assertEqual(result.output["centers"][0]["distance_km"], 1.23)
+        self.assertEqual(result.output["veterinarians"][0]["name"], "Patitas")
+        self.assertEqual(result.output["veterinarians"][0]["distance_km"], 1.23)
         self.assertEqual(finder.calls[0][0], location)
         self.assertEqual(finder.calls[0][1:], (1000, 5))
         self.assertGreaterEqual(result.latency_ms, 0)
@@ -139,7 +178,7 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
         result = await executor.execute(
             ToolInvocation(
                 tool_call_id="c1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 arguments={"radius_meters": 100, "limit": 5, "open_now": None},
             ),
             ToolExecutionContext(location=GeoLocation(19.4, -99.1, "CDMX")),
@@ -154,7 +193,7 @@ class FindAdoptionCentersTests(unittest.IsolatedAsyncioTestCase):
         result = await executor.execute(
             ToolInvocation(
                 tool_call_id="c1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 arguments={"radius_meters": None, "limit": "5", "open_now": None},
             ),
             ToolExecutionContext(location=GeoLocation(19.4, -99.1, "CDMX")),
@@ -191,6 +230,49 @@ class ListSocialAccountsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.output["count"], 1)
         self.assertEqual(result.output["accounts"][0]["platform"], "INSTAGRAM")
         self.assertEqual(result.output["accounts"][0]["species_focus"], ["CAT"])
+
+    async def test_searches_public_accounts_when_database_has_no_matches(self) -> None:
+        location = GeoLocation(19.4, -99.1, "CDMX")
+        account = SocialAdoptionAccount(
+            platform=SocialPlatform.INSTAGRAM,
+            handle="@adopciones",
+            display_name="Adopciones",
+            profile_url="https://instagram.com/adopciones",
+            zone="CDMX",
+            species_focus=[Species.DOG],
+        )
+        accounts = FakeSocialAccounts()
+        search = FakeSocialSearch([account])
+        executor = _executor(accounts=accounts, social_search=search)
+
+        result = await executor.execute(
+            ToolInvocation(
+                tool_call_id="c1",
+                tool_name="list_social_accounts",
+                arguments={"zone": None, "species": "DOG"},
+            ),
+            ToolExecutionContext(location=location),
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(search.calls, [("CDMX", Species.DOG, 5)])
+        self.assertEqual(result.output["source"], "public_web_search")
+        self.assertEqual(result.output["accounts"][0]["profile_url"], account.profile_url)
+
+    async def test_reports_when_public_search_is_not_configured(self) -> None:
+        executor = _executor()
+
+        result = await executor.execute(
+            ToolInvocation(
+                tool_call_id="c1",
+                tool_name="list_social_accounts",
+                arguments={"zone": "CABA", "species": None},
+            ),
+            ToolExecutionContext(),
+        )
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.output["error"], "SEARCH_UNAVAILABLE")
 
     async def test_rejects_unknown_species(self) -> None:
         executor = _executor()
@@ -306,6 +388,7 @@ class SharedSessionSafetyTests(unittest.IsolatedAsyncioTestCase):
         tracker = _ConcurrencyTracker()
         executor = PetAdoptionToolExecutor(
             social_accounts=_TrackedSocialAccounts(tracker),
+            social_account_search=FakeSocialSearch(),
             pet_care_knowledge=_TrackedPetCare(tracker),
         )
         invocations = [

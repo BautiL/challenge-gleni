@@ -46,7 +46,7 @@ class LangChainMessageMapperTests(unittest.TestCase):
                 tool_invocations=[
                     ToolInvocation(
                         tool_call_id="c1",
-                        tool_name="find_adoption_centers",
+                        tool_name="find_veterinarians",
                         arguments={"radius_meters": 1000},
                     )
                 ],
@@ -66,7 +66,7 @@ class LangChainMessageMapperTests(unittest.TestCase):
         self.assertIsInstance(translated[2], AIMessage)
         self.assertIsInstance(translated[3], AIMessage)
         self.assertIsInstance(translated[4], ToolMessage)
-        self.assertEqual(translated[3].tool_calls[0]["name"], "find_adoption_centers")
+        self.assertEqual(translated[3].tool_calls[0]["name"], "find_veterinarians")
         self.assertEqual(
             translated[3].tool_calls[0]["args"], {"radius_meters": 1000}
         )
@@ -130,12 +130,12 @@ class LangChainCompletionMapperTests(unittest.TestCase):
 
 class LangChainToolSpecTests(unittest.TestCase):
     def test_builds_openai_function_spec(self) -> None:
-        capability = CAPABILITY_REGISTRY["find_adoption_centers"]
+        capability = CAPABILITY_REGISTRY["find_veterinarians"]
 
         specs = _to_tool_specs([capability])
 
         self.assertEqual(specs[0]["type"], "function")
-        self.assertEqual(specs[0]["function"]["name"], "find_adoption_centers")
+        self.assertEqual(specs[0]["function"]["name"], "find_veterinarians")
         self.assertEqual(
             specs[0]["function"]["parameters"], capability.parameters_schema
         )
@@ -182,7 +182,7 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
                 content="",
                 tool_call_chunks=[
                     {
-                        "name": "find_adoption_centers",
+                        "name": "find_veterinarians",
                         "args": '{"radius_meters": 1000,',
                         "id": "call_1",
                         "index": 0,
@@ -209,7 +209,7 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
         fake_model = _FakeChatOpenAI(chunks)
         adapter = LangChainOpenAIAdapter(api_key="sk-test")
         messages = [Message(sequence_number=1, role=Role.USER, content="Busca")]
-        tools = [CAPABILITY_REGISTRY["find_adoption_centers"]]
+        tools = [CAPABILITY_REGISTRY["find_veterinarians"]]
 
         with patch.object(adapter_module, "ChatOpenAI", return_value=fake_model):
             events = [
@@ -226,7 +226,7 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].text, "Hola")
         completed = events[-1]
         self.assertEqual(len(completed.tool_calls), 1)
-        self.assertEqual(completed.tool_calls[0].tool_name, "find_adoption_centers")
+        self.assertEqual(completed.tool_calls[0].tool_name, "find_veterinarians")
         self.assertEqual(
             completed.tool_calls[0].arguments,
             {"radius_meters": 1000, "limit": 3, "open_now": None},
@@ -235,7 +235,7 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(completed.token_usage.prompt_tokens, 7)
         self.assertEqual(fake_model.strict, True)
         self.assertEqual(
-            fake_model.bound_tools[0]["function"]["name"], "find_adoption_centers"
+            fake_model.bound_tools[0]["function"]["name"], "find_veterinarians"
         )
         self.assertIsInstance(fake_model.received_messages[0], HumanMessage)
 

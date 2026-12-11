@@ -48,7 +48,7 @@ def _build_profile() -> AgentProfile:
         system_prompt="Eres un asistente de adopción responsable.",
         model_name="gpt-4o",
         capabilities=[
-            ToolCapability(name="find_adoption_centers", description=""),
+            ToolCapability(name="find_veterinarians", description=""),
             ToolCapability(name="list_social_accounts", description=""),
             ToolCapability(name="query_pet_care", description=""),
         ],
@@ -93,6 +93,76 @@ def _build_orchestrator(
 
 
 class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
+    def test_legacy_profile_prompt_uses_veterinary_search_terms(self) -> None:
+        profile = _build_profile()
+        profile.system_prompt = (
+            "Usá find_adoption_centers cuando pregunten por refugios o centros "
+            "cercanos. No inventes centros."
+        )
+
+        prompt = AgentOrchestrator._build_system_prompt(
+            profile, _build_conversation()
+        )
+
+        self.assertIn("find_veterinarians", prompt)
+        self.assertIn("veterinarias cercanas", prompt)
+        self.assertIn("No inventes veterinarias", prompt)
+        self.assertNotIn("find_adoption_centers", prompt)
+        self.assertNotIn("refugios", prompt)
+
+    async def test_system_prompt_includes_saved_household_facts(self) -> None:
+        conversation = _build_conversation(
+            context=AdopterContext(
+                household=HouseholdProfile(
+                    dwelling_type=DwellingType.SMALL_APARTMENT,
+                    has_children=False,
+                    has_other_pets=True,
+                    daily_hours_alone=6,
+                )
+            )
+        )
+        orchestrator, _, llm, _ = _build_orchestrator(
+            scripts=[[LLMTextDelta("Te recomiendo evaluar un gato."), LLMStreamCompleted()]],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        _ = [event async for event in orchestrator.stream(turn, "¿Qué mascota sería ideal?")]
+
+        system_prompt = llm.calls[0]["messages"][0].content
+        self.assertIn("departamento pequeño", system_prompt)
+        self.assertIn("Conviven niños: no.", system_prompt)
+        self.assertIn("Hay otras mascotas: sí.", system_prompt)
+        self.assertIn("sola 6 horas al día", system_prompt)
+        self.assertIn("no vuelvas a preguntarlos", system_prompt)
+
+    async def test_system_prompt_signals_saved_location_without_coordinates(self) -> None:
+        location = GeoLocation(
+            latitude=19.43,
+            longitude=-99.13,
+        )
+        conversation = _build_conversation(
+            context=AdopterContext(location=location)
+        )
+        orchestrator, _, llm, _ = _build_orchestrator(
+            scripts=[[LLMTextDelta("Hola"), LLMStreamCompleted()]],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        _ = [
+            event
+            async for event in orchestrator.stream(
+                turn, "Busca veterinarias cercanas"
+            )
+        ]
+
+        system_message = llm.calls[0]["messages"][0]
+        self.assertIn("Hay una ubicación guardada", system_message.content)
+        self.assertIn("no le pidas que la indique de nuevo", system_message.content)
+        self.assertNotIn("19.43", system_message.content)
+        self.assertNotIn("-99.13", system_message.content)
+
     async def test_simple_answer_streams_tokens_and_done(self) -> None:
         conversation = _build_conversation()
         orchestrator, unit_of_work, _, _ = _build_orchestrator(
@@ -123,14 +193,14 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_round_persists_tool_message_and_continues(self) -> None:
         tool_call = LLMToolCall(
             tool_call_id="call_1",
-            tool_name="find_adoption_centers",
+            tool_name="find_veterinarians",
             arguments={"radius_meters": 1000, "limit": 3, "open_now": None},
         )
         executor = FakeToolExecutor(
             {
-                "find_adoption_centers": ToolExecutionResult(
+                "find_veterinarians": ToolExecutionResult(
                     succeeded=True,
-                    output={"centers": [], "count": 0},
+                    output={"veterinarians": [], "count": 0},
                     latency_ms=12,
                 )
             }
@@ -146,7 +216,10 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         )
 
         turn = await orchestrator.prepare(1)
-        events = [event async for event in orchestrator.stream(turn, "Busca centros")]
+        events = [
+            event
+            async for event in orchestrator.stream(turn, "Busca veterinarias")
+        ]
 
         self.assertTrue(any(isinstance(event, ToolResultEvent) for event in events))
         self.assertEqual(
@@ -160,12 +233,12 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             assistant.tool_invocations[0].output_payload,
-            {"centers": [], "count": 0},
+            {"veterinarians": [], "count": 0},
         )
         self.assertEqual(conversation.messages[2].tool_call_id, "call_1")
         self.assertEqual(
             json.loads(conversation.messages[2].content),
-            {"centers": [], "count": 0},
+            {"veterinarians": [], "count": 0},
         )
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(unit_of_work.commits, 4)
@@ -178,7 +251,7 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
                     tool_calls=(
                         LLMToolCall(
                             tool_call_id=f"call_{iteration}",
-                            tool_name="find_adoption_centers",
+                            tool_name="find_veterinarians",
                             arguments={
                                 "radius_meters": None,
                                 "limit": None,

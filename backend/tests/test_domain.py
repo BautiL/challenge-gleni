@@ -5,7 +5,6 @@ from decimal import Decimal
 
 from app.domain import (
     AdopterContext,
-    AdoptionCenter,
     AgentProfile,
     CareGuideline,
     Conversation,
@@ -22,6 +21,7 @@ from app.domain import (
     ToolCapability,
     ToolInvocation,
     ToolInvocationStatus,
+    VeterinaryClinic,
 )
 
 
@@ -93,17 +93,17 @@ class TokenUsageTests(unittest.TestCase):
 class ToolCapabilityTests(unittest.TestCase):
     def setUp(self) -> None:
         self.capability = ToolCapability(
-            name="find_adoption_centers",
-            description="Find nearby adoption centers",
+            name="find_veterinarians",
+            description="Find nearby veterinarians",
             parameters_schema={"type": "object"},
-            required_scopes=frozenset({Scope.FIND_ADOPTION_CENTERS}),
+            required_scopes=frozenset({Scope.FIND_VETERINARIANS}),
             requires_user_approval=True,
         )
 
     def test_authorized_when_all_scopes_present(self) -> None:
         self.assertTrue(
             self.capability.is_authorized(
-                [Scope.FIND_ADOPTION_CENTERS, Scope.QUERY_PET_CARE]
+                [Scope.FIND_VETERINARIANS, Scope.QUERY_PET_CARE]
             )
         )
 
@@ -115,9 +115,9 @@ class ToolCapabilityTests(unittest.TestCase):
 class AgentProfileTests(unittest.TestCase):
     def setUp(self) -> None:
         self.capability = ToolCapability(
-            name="find_adoption_centers",
-            description="Find nearby adoption centers",
-            required_scopes=frozenset({Scope.FIND_ADOPTION_CENTERS}),
+            name="find_veterinarians",
+            description="Find nearby veterinarians",
+            required_scopes=frozenset({Scope.FIND_VETERINARIANS}),
         )
         self.profile = AgentProfile(
             name="adoption-agent",
@@ -127,7 +127,7 @@ class AgentProfileTests(unittest.TestCase):
         )
 
     def test_filters_capabilities_by_user_scope(self) -> None:
-        allowed = self.profile.get_allowed_capabilities([Scope.FIND_ADOPTION_CENTERS])
+        allowed = self.profile.get_allowed_capabilities([Scope.FIND_VETERINARIANS])
         self.assertEqual(allowed, [self.capability])
         self.assertEqual(self.profile.get_allowed_capabilities([]), [])
 
@@ -140,20 +140,20 @@ class ToolInvocationTests(unittest.TestCase):
     def test_happy_path_lifecycle(self) -> None:
         invocation = ToolInvocation(
             tool_call_id="call_1",
-            tool_name="find_adoption_centers",
+            tool_name="find_veterinarians",
             arguments={"radius_meters": 5000},
         )
         self.assertIs(invocation.status, ToolInvocationStatus.PENDING)
         invocation.approve()
         self.assertIs(invocation.status, ToolInvocationStatus.APPROVED)
-        invocation.complete({"centers": 3}, latency_ms=42)
+        invocation.complete({"veterinarians": 3}, latency_ms=42)
         self.assertIs(invocation.status, ToolInvocationStatus.EXECUTED)
-        self.assertEqual(invocation.output_payload, {"centers": 3})
+        self.assertEqual(invocation.output_payload, {"veterinarians": 3})
         self.assertEqual(invocation.latency_ms, 42)
 
     def test_failure_lifecycle(self) -> None:
         invocation = ToolInvocation(
-            tool_call_id="call_2", tool_name="find_adoption_centers", arguments={}
+            tool_call_id="call_2", tool_name="find_veterinarians", arguments={}
         )
         invocation.fail({"error": "timeout"}, latency_ms=10_000)
         self.assertIs(invocation.status, ToolInvocationStatus.FAILED)
@@ -161,7 +161,7 @@ class ToolInvocationTests(unittest.TestCase):
 
     def test_rejection_lifecycle(self) -> None:
         invocation = ToolInvocation(
-            tool_call_id="call_3", tool_name="find_adoption_centers", arguments={}
+            tool_call_id="call_3", tool_name="find_veterinarians", arguments={}
         )
         invocation.reject()
         self.assertIs(invocation.status, ToolInvocationStatus.REJECTED)
@@ -173,7 +173,7 @@ class MessageTests(unittest.TestCase):
         self.assertFalse(plain.has_tool_calls())
 
         invocation = ToolInvocation(
-            tool_call_id="call_1", tool_name="find_adoption_centers", arguments={}
+            tool_call_id="call_1", tool_name="find_veterinarians", arguments={}
         )
         with_tools = Message(
             sequence_number=2, role=Role.ASSISTANT, tool_invocations=[invocation]
@@ -185,20 +185,20 @@ class ReadModelTests(unittest.TestCase):
     def setUp(self) -> None:
         self.location = GeoLocation(19.4326, -99.1332, "CDMX")
 
-    def test_adoption_center_rejects_negative_distance_and_bad_rating(self) -> None:
+    def test_veterinary_clinic_rejects_negative_distance_and_bad_rating(self) -> None:
         with self.assertRaises(ValueError):
-            AdoptionCenter(
+            VeterinaryClinic(
                 external_place_id="p1",
-                name="Refugio",
+                name="Veterinaria",
                 address="Calle 1",
                 location=self.location,
                 distance_km=-1,
                 maps_url="https://maps.google.com/?cid=1",
             )
         with self.assertRaises(ValueError):
-            AdoptionCenter(
+            VeterinaryClinic(
                 external_place_id="p1",
-                name="Refugio",
+                name="Veterinaria",
                 address="Calle 1",
                 location=self.location,
                 distance_km=1,

@@ -1,4 +1,4 @@
-"""Unit tests for the Google Places adoption-center adapter (no network)."""
+"""Unit tests for the Google Places veterinary adapter (no network)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from app.domain import GeoLocation
-from app.domain.exceptions import AdoptionCenterProviderError
+from app.domain.exceptions import VeterinaryProviderError
 from app.infrastructure.maps.google_maps_places_adapter import GoogleMapsPlacesAdapter
 
 _ORIGIN = GeoLocation(latitude=19.4326, longitude=-99.1332)
@@ -63,18 +63,19 @@ class GoogleMapsPlacesAdapterTests(unittest.IsolatedAsyncioTestCase):
             api_key="test-key", client=client  # type: ignore[arg-type]
         )
 
-        centers = await adapter.find_nearby(_ORIGIN, 5000, 5)
+        clinics = await adapter.find_nearby(_ORIGIN, 5000, 5)
 
-        self.assertEqual([center.name for center in centers], ["Cercano", "Lejano"])
-        self.assertLess(centers[0].distance_km, centers[1].distance_km)
-        self.assertTrue(centers[0].is_open_now)
-        self.assertEqual(centers[1].rating, 3.5)
-        self.assertEqual(centers[0].phone_number, "555-0100")
-        self.assertEqual(centers[0].external_place_id, "near")
+        self.assertEqual([clinic.name for clinic in clinics], ["Cercano", "Lejano"])
+        self.assertLess(clinics[0].distance_km, clinics[1].distance_km)
+        self.assertTrue(clinics[0].is_open_now)
+        self.assertEqual(clinics[1].rating, 3.5)
+        self.assertEqual(clinics[0].phone_number, "555-0100")
+        self.assertEqual(clinics[0].external_place_id, "near")
 
         sent = client.calls[0]
         self.assertIn("places:searchNearby", sent["url"])
         self.assertEqual(sent["headers"]["X-Goog-Api-Key"], "test-key")
+        self.assertEqual(sent["json"]["includedTypes"], ["veterinary_care"])
         circle = sent["json"]["locationRestriction"]["circle"]
         self.assertEqual(circle["center"]["latitude"], _ORIGIN.latitude)
         self.assertEqual(circle["radius"], 5000.0)
@@ -94,9 +95,9 @@ class GoogleMapsPlacesAdapterTests(unittest.IsolatedAsyncioTestCase):
             api_key="test-key", client=_FakeClient(response)  # type: ignore[arg-type]
         )
 
-        centers = await adapter.find_nearby(_ORIGIN, 5000, 2)
+        clinics = await adapter.find_nearby(_ORIGIN, 5000, 2)
 
-        self.assertEqual(len(centers), 2)
+        self.assertEqual(len(clinics), 2)
 
     async def test_skips_malformed_places(self) -> None:
         response = httpx.Response(
@@ -112,9 +113,9 @@ class GoogleMapsPlacesAdapterTests(unittest.IsolatedAsyncioTestCase):
             api_key="test-key", client=_FakeClient(response)  # type: ignore[arg-type]
         )
 
-        centers = await adapter.find_nearby(_ORIGIN, 5000, 5)
+        clinics = await adapter.find_nearby(_ORIGIN, 5000, 5)
 
-        self.assertEqual([center.name for center in centers], ["Válido"])
+        self.assertEqual([clinic.name for clinic in clinics], ["Válido"])
 
     async def test_provider_error_raises_domain_error(self) -> None:
         adapter = GoogleMapsPlacesAdapter(
@@ -122,13 +123,13 @@ class GoogleMapsPlacesAdapterTests(unittest.IsolatedAsyncioTestCase):
             client=_FakeClient(httpx.Response(500, text="boom")),  # type: ignore[arg-type]
         )
 
-        with self.assertRaises(AdoptionCenterProviderError):
+        with self.assertRaises(VeterinaryProviderError):
             await adapter.find_nearby(_ORIGIN, 5000, 5)
 
     async def test_missing_api_key_raises_domain_error(self) -> None:
         adapter = GoogleMapsPlacesAdapter(api_key="")
 
-        with self.assertRaises(AdoptionCenterProviderError):
+        with self.assertRaises(VeterinaryProviderError):
             await adapter.find_nearby(_ORIGIN, 5000, 5)
 
     async def test_zero_limit_returns_empty_without_calling_provider(self) -> None:

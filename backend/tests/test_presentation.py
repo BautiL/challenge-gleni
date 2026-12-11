@@ -75,12 +75,12 @@ class SseFormattingTests(unittest.TestCase):
             TokenEvent(text="Hola"),
             ToolCallEvent(
                 tool_call_id="call_1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 arguments={"limit": 3},
             ),
             ToolResultEvent(
                 tool_call_id="call_1",
-                tool_name="find_adoption_centers",
+                tool_name="find_veterinarians",
                 status=ToolInvocationStatus.EXECUTED,
                 output={"count": 0},
                 latency_ms=12,
@@ -340,7 +340,7 @@ class ChatRouterTests(unittest.TestCase):
                             tool_calls=(
                                 LLMToolCall(
                                     tool_call_id="call_1",
-                                    tool_name="find_adoption_centers",
+                                    tool_name="find_veterinarians",
                                     arguments={},
                                 ),
                             )
@@ -355,7 +355,7 @@ class ChatRouterTests(unittest.TestCase):
         response = client.post(
             "/api/v1/conversations/1/messages",
             json={
-                "content": "Busca centros",
+                "content": "Busca veterinarias",
                 "location": {
                     "latitude": 19.43,
                     "longitude": -99.13,
@@ -431,12 +431,12 @@ class CompositionRootTests(unittest.TestCase):
 
         original = settings.google_maps_api_key
         settings.google_maps_api_key = ""
-        dependencies.get_adoption_center_finder.cache_clear()
+        dependencies.get_veterinary_clinic_finder.cache_clear()
         try:
-            self.assertIsNone(dependencies.get_adoption_center_finder())
+            self.assertIsNone(dependencies.get_veterinary_clinic_finder())
         finally:
             settings.google_maps_api_key = original
-            dependencies.get_adoption_center_finder.cache_clear()
+            dependencies.get_veterinary_clinic_finder.cache_clear()
 
 
 if __name__ == "__main__":

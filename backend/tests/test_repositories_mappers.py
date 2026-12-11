@@ -144,7 +144,7 @@ class MessageMapperTests(unittest.TestCase):
     def test_tool_invocation_round_trip(self) -> None:
         tool_invocation = ToolInvocation(
             tool_call_id="call_1",
-            tool_name="find_adoption_centers",
+            tool_name="find_veterinarians",
             arguments={"radius_meters": 5000},
         )
         message_model = MessageModel(sequence_number=1, role=Role.ASSISTANT, content=None)
@@ -155,7 +155,7 @@ class MessageMapperTests(unittest.TestCase):
         self.assertEqual(invocation_model.status, ToolInvocationStatus.PENDING)
 
         domain_invocation = ToolInvocationMapper.to_domain(invocation_model)
-        self.assertEqual(domain_invocation.tool_name, "find_adoption_centers")
+        self.assertEqual(domain_invocation.tool_name, "find_veterinarians")
         self.assertEqual(domain_invocation.arguments, {"radius_meters": 5000})
 
 
@@ -167,20 +167,20 @@ class AgentProfileMapperTests(unittest.TestCase):
             model_name="gpt-4o",
             temperature=0.7,
             capabilities=[
-                ToolCapability(name="find_adoption_centers", description="Find centers"),
+                ToolCapability(name="find_veterinarians", description="Find veterinarians"),
                 ToolCapability(name="list_social_accounts", description="List socials"),
             ],
         )
 
         profile_model = AgentProfileMapper.to_model(profile)
-        self.assertEqual(profile_model.capabilities, ["find_adoption_centers", "list_social_accounts"])
+        self.assertEqual(profile_model.capabilities, ["find_veterinarians", "list_social_accounts"])
         self.assertEqual(profile_model.model_name, "gpt-4o")
 
         loaded = AgentProfileMapper.to_domain(profile_model)
         self.assertEqual(loaded.name, "adoption-agent")
         self.assertEqual(loaded.model_name, "gpt-4o")
         self.assertEqual([c.name for c in loaded.capabilities], [
-            "find_adoption_centers",
+            "find_veterinarians",
             "list_social_accounts",
         ])
 

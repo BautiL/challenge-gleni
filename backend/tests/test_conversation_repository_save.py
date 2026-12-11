@@ -42,7 +42,7 @@ class ConversationRepositorySaveTests(unittest.IsolatedAsyncioTestCase):
                 tool_invocations=[
                     ToolInvocation(
                         tool_call_id="call_1",
-                        tool_name="find_adoption_centers",
+                        tool_name="find_veterinarians",
                         arguments={},
                     )
                 ],

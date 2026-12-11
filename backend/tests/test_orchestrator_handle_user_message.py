@@ -150,7 +150,7 @@ class HandleUserMessageTests(unittest.IsolatedAsyncioTestCase):
                             tool_calls=(
                                 LLMToolCall(
                                     tool_call_id="call_1",
-                                    tool_name="find_adoption_centers",
+                                    tool_name="find_veterinarians",
                                     arguments={},
                                 ),
                             )
@@ -167,7 +167,7 @@ class HandleUserMessageTests(unittest.IsolatedAsyncioTestCase):
             event
             async for event in orchestrator.handle_user_message(
                 1,
-                "Busca centros",
+                "Busca veterinarias",
                 user_id=_USER_ID,
                 location=location,
                 household=household,
