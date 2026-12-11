@@ -18,13 +18,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 from app.application.services.capabilities import resolve_capabilities
+from app.application.services.citation_validator import CitationValidator
 from app.application.services.events import (
     AgentEvent,
     DoneEvent,
@@ -34,16 +33,15 @@ from app.application.services.events import (
     ToolResultEvent,
 )
 from app.application.services.history import HistoryPolicy
-from app.application.services.prompts import FEW_SHOT_EXAMPLES
 from app.application.services.prompts import (
-    SOURCE_CITATION_INSTRUCTION,
     SUMMARY_INSTRUCTION,
 )
+from app.application.services.prompt_builder import PromptBuilder
+from app.application.services.tool_runner import ToolRunner
 from app.application.services.turn_scope import TurnScopeFactory
 from app.domain import (
     AgentProfile,
     Conversation,
-    DwellingType,
     GeoLocation,
     HouseholdProfile,
     LLMPort,
@@ -65,7 +63,7 @@ from app.domain.exceptions import (
     ConversationNotFoundError,
     LLMProviderError,
 )
-from app.infrastructure.ai.response_schemas import (
+from app.application.services.response_schemas import (
     FINAL_RESPONSE_SCHEMA,
     SUMMARY_SCHEMA,
 )
@@ -538,97 +536,15 @@ class AgentOrchestrator:
         structured_output: dict[str, Any],
         tool_invocations: list[ToolInvocation],
     ) -> None:
-        required_sources = {
-            AgentOrchestrator._normalize_url(url): (url, title)
-            for invocation in tool_invocations
-            for url, title in AgentOrchestrator._external_sources(invocation)
-        }
-        citations = structured_output.get("sources", [])
-        cited_urls = {
-            AgentOrchestrator._normalize_url(citation["url"])
-            for citation in citations
-            if isinstance(citation, dict) and isinstance(citation.get("url"), str)
-        }
-        answer = structured_output.get("answer")
-        if required_sources and not (required_sources.keys() & cited_urls):
-            if isinstance(answer, str):
-                answer_urls = {
-                    normalized
-                    for normalized in required_sources
-                    if normalized
-                    in {
-                        AgentOrchestrator._normalize_url(url)
-                        for url in re.findall(r"https?://[^\s<>)\]]+", answer)
-                    }
-                }
-                if answer_urls:
-                    source_url, title = required_sources[next(iter(answer_urls))]
-                    citations.append({"title": title, "url": source_url})
-                    cited_urls.update(answer_urls)
-        if required_sources and not (required_sources.keys() & cited_urls):
-            raise LLMProviderError(
-                "The final response omitted a verified source citation."
-            )
-        unexpected_urls = cited_urls - required_sources.keys()
-        if unexpected_urls:
-            raise LLMProviderError(
-                "The final response cited URLs not returned by external tools."
-            )
+        CitationValidator.validate(structured_output, tool_invocations)
 
     @staticmethod
     def _normalize_url(value: str) -> str:
-        candidate = value.strip()
-        try:
-            parts = urlsplit(candidate)
-            hostname = parts.hostname
-            if not parts.scheme or hostname is None:
-                return candidate.rstrip("/")
-            host = hostname.lower()
-            if host.startswith("www."):
-                host = host[4:]
-            port = parts.port
-            netloc = f"{host}:{port}" if port is not None else host
-            path = parts.path.rstrip("/")
-            return urlunsplit(
-                (parts.scheme.lower(), netloc, path, parts.query, parts.fragment)
-            )
-        except ValueError:
-            return candidate.rstrip("/")
+        return CitationValidator.normalize_url(value)
 
     @staticmethod
     def _external_sources(invocation: ToolInvocation) -> list[tuple[str, str]]:
-        output = invocation.output_payload
-        if not isinstance(output, dict):
-            return []
-        sources: list[tuple[str, str]] = []
-        for veterinarian in output.get("veterinarians", []):
-            if isinstance(veterinarian, dict) and isinstance(
-                veterinarian.get("maps_url"), str
-            ):
-                title = veterinarian.get("name")
-                sources.append(
-                    (
-                        veterinarian["maps_url"],
-                        title if isinstance(title, str) and title else "Veterinaria",
-                    )
-                )
-        for account in output.get("accounts", []):
-            if isinstance(account, dict) and isinstance(
-                account.get("profile_url"), str
-            ):
-                title = account.get("display_name")
-                sources.append(
-                    (
-                        account["profile_url"],
-                        title if isinstance(title, str) and title else "Cuenta de adopción",
-                    )
-                )
-        for guideline in output.get("guidelines", []):
-            if isinstance(guideline, dict) and isinstance(
-                guideline.get("source"), str
-            ):
-                sources.append((guideline["source"], "Fuente de cuidado"))
-        return sources
+        return CitationValidator.external_sources(invocation)
 
     @staticmethod
     def _build_system_prompt(
@@ -637,164 +553,24 @@ class AgentOrchestrator:
         *,
         include_rolling_summary: bool = True,
     ) -> str:
-        """Compose the system prompt with the profile and available adopter context.
-
-        Exact coordinates are excluded; the saved household profile is included
-        so the model can make relevant compatibility recommendations.
-        """
-        profile_prompt = profile.system_prompt.strip()
-        profile_prompt = profile_prompt.replace(
-            "find_adoption_centers", "find_veterinarians"
+        return PromptBuilder.build_system_prompt(
+            profile,
+            conversation,
+            include_rolling_summary=include_rolling_summary,
         )
-        profile_prompt = profile_prompt.replace(
-            "refugios o centros cercanos", "veterinarias cercanas"
-        )
-        profile_prompt = profile_prompt.replace("centros de adopción", "veterinarias")
-        profile_prompt = profile_prompt.replace(
-            "No inventes centros", "No inventes veterinarias"
-        )
-        parts = [profile_prompt]
-        if "Ejemplos few-shot:" not in profile_prompt:
-            parts.append(FEW_SHOT_EXAMPLES.strip())
-        parts.append(
-            "Para buscar veterinarias cercanas, usá la herramienta "
-            "find_veterinarians."
-        )
-        parts.append(SOURCE_CITATION_INSTRUCTION)
-        if include_rolling_summary and conversation.rolling_summary:
-            parts.append(
-                "Resumen de la conversación hasta ahora:\n"
-                + conversation.rolling_summary.strip()
-            )
-        location = conversation.adopter_context.location
-        if location is not None:
-            parts.append(
-                "Hay una ubicación guardada en el contexto del adoptante. "
-                "Usala automáticamente para las herramientas que la necesiten; "
-                "no le pidas que la indique de nuevo. Las coordenadas no se "
-                "incluyen en este mensaje."
-            )
-            if location.neighborhood_or_city:
-                parts.append(
-                    f"El adoptante se encuentra en {location.neighborhood_or_city}."
-                )
-        else:
-            parts.append(
-                "No hay una ubicación guardada en el contexto del adoptante. "
-                "Si una herramienta necesita una ubicación, pedísela antes de usarla."
-            )
-
-        household = conversation.adopter_context.household
-        if household is None:
-            parts.append(
-                "No hay datos del hogar guardados. Si son necesarios para una "
-                "recomendación, pedí únicamente los datos que falten."
-            )
-        else:
-            household_facts: list[str] = []
-            if household.dwelling_type is not None:
-                dwelling_type_labels = {
-                    DwellingType.SMALL_APARTMENT: "departamento pequeño",
-                    DwellingType.LARGE_APARTMENT: "departamento amplio",
-                    DwellingType.HOUSE_NO_YARD: "casa sin patio",
-                    DwellingType.HOUSE_WITH_YARD: "casa con patio",
-                }
-                household_facts.append(
-                    f"Tipo de vivienda: {dwelling_type_labels[household.dwelling_type]}."
-                )
-            if household.has_children is not None:
-                children = "sí" if household.has_children else "no"
-                household_facts.append(f"Conviven niños: {children}.")
-            if household.has_other_pets is not None:
-                other_pets = "sí" if household.has_other_pets else "no"
-                household_facts.append(f"Hay otras mascotas: {other_pets}.")
-            if household.daily_hours_alone is not None:
-                household_facts.append(
-                    f"La mascota estaría sola {household.daily_hours_alone} "
-                    "horas al día."
-                )
-
-            if household_facts:
-                parts.append(
-                    "Datos del hogar compartidos para orientar recomendaciones "
-                    "de compatibilidad:\n- "
-                    + "\n- ".join(household_facts)
-                    + "\nUsá estos datos y no vuelvas a preguntarlos. Si necesitás "
-                    "más información, preguntá solo por los datos que falten."
-                )
-            else:
-                parts.append(
-                    "Hay un perfil del hogar guardado, pero no contiene datos "
-                    "completos. Si son necesarios para una recomendación, pedí "
-                    "únicamente los datos que falten."
-                )
-        parts.append(
-            "El perfil actual del hogar es la fuente de verdad. Si cambió respecto "
-            "de respuestas anteriores, ignorá esas recomendaciones antiguas y "
-            "recalculá la respuesta usando únicamente el perfil actual."
-        )
-        return "\n\n".join(part for part in parts if part)
 
     def _build_llm_messages(
         self, turn: PreparedTurn, conversation: Conversation
     ) -> list[Message]:
-        system_message = Message(
-            sequence_number=0,
-            role=Role.SYSTEM,
-            content=turn.system_prompt,
+        return PromptBuilder.build_llm_messages(
+            system_prompt=turn.system_prompt,
+            conversation=conversation,
+            history_policy=self._history_policy,
         )
-        context_override = Message(
-            sequence_number=0,
-            role=Role.SYSTEM,
-            content=self._build_context_override(conversation),
-        )
-        return [
-            system_message,
-            *self._history_policy.trim(conversation.messages),
-            context_override,
-        ]
 
     @staticmethod
     def _build_context_override(conversation: Conversation) -> str:
-        household = conversation.adopter_context.household
-        if household is None:
-            return (
-                "CONTEXTO ACTUAL AUTORITATIVO: no hay perfil del hogar. "
-                "Ignorá recomendaciones anteriores que dependan de un hogar "
-                "que ya no está definido."
-            )
-
-        facts = []
-        if household.dwelling_type is not None:
-            dwelling_type_labels = {
-                DwellingType.SMALL_APARTMENT: "departamento pequeño",
-                DwellingType.LARGE_APARTMENT: "departamento amplio",
-                DwellingType.HOUSE_NO_YARD: "casa sin patio",
-                DwellingType.HOUSE_WITH_YARD: "casa con patio",
-            }
-            facts.append(
-                f"vivienda: {dwelling_type_labels[household.dwelling_type]}"
-            )
-        if household.has_children is not None:
-            facts.append(
-                "niños: " + ("sí" if household.has_children else "no")
-            )
-        if household.has_other_pets is not None:
-            facts.append(
-                "otras mascotas: "
-                + ("sí" if household.has_other_pets else "no")
-            )
-        if household.daily_hours_alone is not None:
-            facts.append(
-                f"horas sola por día: {household.daily_hours_alone}"
-            )
-
-        return (
-            "CONTEXTO ACTUAL AUTORITATIVO DEL HOGAR: "
-            + ("; ".join(facts) if facts else "perfil incompleto")
-            + ". Recalculá la recomendación con estos datos. "
-            "Ignorá cualquier recomendación anterior incompatible."
-        )
+        return PromptBuilder.build_context_override(conversation)
 
     async def _execute_tools(
         self,
@@ -802,16 +578,7 @@ class AgentOrchestrator:
         assistant: Message,
         conversation: Conversation,
     ) -> list[tuple[ToolInvocation, ToolExecutionResult]]:
-        """Run every requested tool concurrently and return results in call order."""
-        context = ToolExecutionContext(
-            location=conversation.adopter_context.location,
-            household=conversation.adopter_context.household,
-        )
-        invocations = assistant.tool_invocations
-        results = await asyncio.gather(
-            *(self._execute_one(tool_executor, invocation, context) for invocation in invocations)
-        )
-        return list(zip(invocations, results, strict=True))
+        return await ToolRunner.execute(tool_executor, assistant, conversation)
 
     @staticmethod
     async def _execute_one(
@@ -819,15 +586,7 @@ class AgentOrchestrator:
         invocation: ToolInvocation,
         context: ToolExecutionContext,
     ) -> ToolExecutionResult:
-        try:
-            return await tool_executor.execute(invocation, context)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # defensive: the port contract forbids raising
-            return ToolExecutionResult.failure(
-                "TOOL_EXECUTION_ERROR",
-                str(exc) or f"La herramienta '{invocation.tool_name}' falló.",
-            )
+        return await ToolRunner.execute_one(tool_executor, invocation, context)
 
     async def _reject_exhausted_tools(
         self,
