@@ -455,6 +455,64 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(events[-1], DoneEvent)
 
+    async def test_social_account_url_in_answer_repairs_missing_sources(self) -> None:
+        tool_call = LLMToolCall(
+            tool_call_id="call_1",
+            tool_name="list_social_accounts",
+            arguments={"zone": "Palermo", "species": "DOG"},
+        )
+        executor = FakeToolExecutor(
+            {
+                "list_social_accounts": ToolExecutionResult(
+                    succeeded=True,
+                    output={
+                        "accounts": [
+                            {
+                                "display_name": "Adopciones Palermo",
+                                "profile_url": "https://instagram.com/adopciones_palermo",
+                            }
+                        ],
+                        "count": 1,
+                        "source": "public_web_search",
+                    },
+                    latency_ms=12,
+                )
+            }
+        )
+        conversation = _build_conversation()
+        orchestrator, _, _, _ = _build_orchestrator(
+            scripts=[
+                [LLMStreamCompleted(tool_calls=(tool_call,))],
+                [
+                    LLMTextDelta(
+                        "Encontré Adopciones Palermo: "
+                        "https://www.instagram.com/adopciones_palermo/"
+                    ),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "answer": (
+                                "Encontré Adopciones Palermo: "
+                                "https://www.instagram.com/adopciones_palermo/"
+                            ),
+                            "sources": [],
+                        }
+                    ),
+                ],
+            ],
+            conversation=conversation,
+            tool_executor=executor,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(
+                turn, "Buscá cuentas de adopción en Palermo"
+            )
+        ]
+
+        self.assertIsInstance(events[-1], DoneEvent)
+
     async def test_final_response_rejects_unverified_citations(self) -> None:
         conversation = _build_conversation()
         orchestrator, _, _, _ = _build_orchestrator(

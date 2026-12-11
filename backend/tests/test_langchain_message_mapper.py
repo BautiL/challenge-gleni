@@ -278,7 +278,9 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
         )
         adapter = LangChainOpenAIAdapter(api_key="sk-test")
 
-        with patch.object(adapter_module, "ChatOpenAI", return_value=fake_model):
+        with patch.object(
+            adapter_module, "ChatOpenAI", return_value=fake_model
+        ) as chat_openai:
             events = [
                 event
                 async for event in adapter.stream(
@@ -295,6 +297,12 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             events[-1].structured_output["sources"][0]["url"],
             "https://maps.google.com/x",
+        )
+        model_options = chat_openai.call_args.kwargs
+        self.assertNotIn("response_format", model_options)
+        self.assertEqual(
+            model_options["model_kwargs"]["response_format"]["json_schema"]["name"],
+            "final_answer",
         )
 
     async def test_structured_final_response_rejects_invalid_schema(self) -> None:
