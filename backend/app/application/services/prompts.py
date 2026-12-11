@@ -22,14 +22,17 @@ FEW_SHOT_EXAMPLES = (
 )
 
 SOURCE_CITATION_INSTRUCTION = (
-    "Cuando una herramienta devuelva datos externos, incluí sus URLs en "
-    "`sources` y mencioná esas fuentes en la respuesta. No inventes URLs ni "
-    "presentes como verificadas fuentes que la herramienta marque como web."
+    "Cuando una herramienta devuelva datos externos, `sources` debe contener "
+    "al menos una URL exacta devuelta por esa herramienta y esa fuente debe "
+    "mencionarse en la respuesta. No inventes URLs ni presentes como verificadas "
+    "fuentes que la herramienta marque como web."
 )
 
 SUMMARY_INSTRUCTION = (
-    "Actualizá el resumen de la conversación en no más de 500 caracteres. "
+    "Reemplazá el resumen por uno nuevo de no más de 500 caracteres, usando "
+    "el perfil actual del hogar como fuente de verdad. "
     "Incluí preferencias, especie, ubicación, datos del hogar, decisiones "
     "relevantes y tareas pendientes. No incluyas datos sensibles ni inventes "
-    "información."
+    "información. Si el perfil cambió, descartá conclusiones incompatibles "
+    "del resumen anterior."
 )

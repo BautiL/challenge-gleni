@@ -44,7 +44,12 @@ FINAL_RESPONSE_SCHEMA = LLMResponseSchema(
                     "type": "object",
                     "properties": {
                         "title": {"type": "string", "minLength": 1},
-                        "url": {"type": "string", "format": "uri"},
+                        "url": {
+                            "type": "string",
+                            "description": (
+                                "URL exacta devuelta por la herramienta externa."
+                            ),
+                        },
                     },
                     "required": ["title", "url"],
                     "additionalProperties": False,

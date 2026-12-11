@@ -1,7 +1,6 @@
 """Value objects describing the adopter's context: location and household."""
 
 from dataclasses import dataclass
-
 from ..enums import DwellingType
 
 

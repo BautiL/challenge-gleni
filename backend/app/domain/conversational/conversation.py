@@ -38,7 +38,10 @@ class Conversation:
         self.adopter_context = replace(self.adopter_context, location=location)
 
     def update_household(self, profile: HouseholdProfile) -> None:
-        self.adopter_context = replace(self.adopter_context, household=profile)
+        self.adopter_context = replace(
+            self.adopter_context,
+            household=profile,
+        )
 
-    def update_summary(self, summary: str) -> None:
+    def update_summary(self, summary: str | None) -> None:
         self.rolling_summary = summary

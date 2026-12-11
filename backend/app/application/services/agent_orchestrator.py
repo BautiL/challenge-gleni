@@ -352,6 +352,7 @@ class AgentOrchestrator:
             )
         )
         await self._persist(unit_of_work, conversation)
+        current_turn_tool_invocations: list[ToolInvocation] = []
 
         for iteration in range(1, self._max_iterations + 1):
             assistant_text = ""
@@ -422,7 +423,7 @@ class AgentOrchestrator:
                     )
                 self._validate_citations(
                     structured_output,
-                    conversation.messages,
+                    current_turn_tool_invocations,
                 )
                 if self._generate_summaries:
                     summary = await self._generate_summary(
@@ -452,6 +453,8 @@ class AgentOrchestrator:
                     ),
                 )
                 return
+
+            current_turn_tool_invocations.extend(assistant.tool_invocations)
 
             for invocation in assistant.tool_invocations:
                 yield ToolCallEvent(
@@ -496,9 +499,17 @@ class AgentOrchestrator:
             Message(
                 sequence_number=0,
                 role=Role.SYSTEM,
-                content=SUMMARY_INSTRUCTION,
+                content=(
+                    SUMMARY_INSTRUCTION
+                    + "\n\n"
+                    + self._build_system_prompt(
+                        turn.profile,
+                        conversation,
+                        include_rolling_summary=False,
+                    )
+                ),
             ),
-            *self._build_llm_messages(turn, conversation),
+            *self._history_policy.trim(conversation.messages),
         ]
         structured_output: dict[str, Any] | None = None
         async for event in self._llm.stream(
@@ -523,13 +534,11 @@ class AgentOrchestrator:
     @staticmethod
     def _validate_citations(
         structured_output: dict[str, Any],
-        messages: list[Message],
+        tool_invocations: list[ToolInvocation],
     ) -> None:
         required_urls = {
             source
-            for message in messages
-            if message.role == Role.ASSISTANT
-            for invocation in message.tool_invocations
+            for invocation in tool_invocations
             for source in AgentOrchestrator._external_sources(invocation)
         }
         cited_urls = {
@@ -537,10 +546,9 @@ class AgentOrchestrator:
             for citation in structured_output.get("sources", [])
             if isinstance(citation, dict)
         }
-        missing_urls = required_urls - cited_urls
-        if missing_urls:
+        if required_urls and not (required_urls & cited_urls):
             raise LLMProviderError(
-                "The final response omitted required source citations."
+                "The final response omitted a verified source citation."
             )
         unexpected_urls = cited_urls - required_urls
         if unexpected_urls:
@@ -572,7 +580,12 @@ class AgentOrchestrator:
         return sources
 
     @staticmethod
-    def _build_system_prompt(profile: AgentProfile, conversation: Conversation) -> str:
+    def _build_system_prompt(
+        profile: AgentProfile,
+        conversation: Conversation,
+        *,
+        include_rolling_summary: bool = True,
+    ) -> str:
         """Compose the system prompt with the profile and available adopter context.
 
         Exact coordinates are excluded; the saved household profile is included
@@ -597,7 +610,7 @@ class AgentOrchestrator:
             "find_veterinarians."
         )
         parts.append(SOURCE_CITATION_INSTRUCTION)
-        if conversation.rolling_summary:
+        if include_rolling_summary and conversation.rolling_summary:
             parts.append(
                 "Resumen de la conversación hasta ahora:\n"
                 + conversation.rolling_summary.strip()
@@ -664,6 +677,11 @@ class AgentOrchestrator:
                     "completos. Si son necesarios para una recomendación, pedí "
                     "únicamente los datos que falten."
                 )
+        parts.append(
+            "El perfil actual del hogar es la fuente de verdad. Si cambió respecto "
+            "de respuestas anteriores, ignorá esas recomendaciones antiguas y "
+            "recalculá la respuesta usando únicamente el perfil actual."
+        )
         return "\n\n".join(part for part in parts if part)
 
     def _build_llm_messages(
@@ -674,7 +692,58 @@ class AgentOrchestrator:
             role=Role.SYSTEM,
             content=turn.system_prompt,
         )
-        return [system_message, *self._history_policy.trim(conversation.messages)]
+        context_override = Message(
+            sequence_number=0,
+            role=Role.SYSTEM,
+            content=self._build_context_override(conversation),
+        )
+        return [
+            system_message,
+            *self._history_policy.trim(conversation.messages),
+            context_override,
+        ]
+
+    @staticmethod
+    def _build_context_override(conversation: Conversation) -> str:
+        household = conversation.adopter_context.household
+        if household is None:
+            return (
+                "CONTEXTO ACTUAL AUTORITATIVO: no hay perfil del hogar. "
+                "Ignorá recomendaciones anteriores que dependan de un hogar "
+                "que ya no está definido."
+            )
+
+        facts = []
+        if household.dwelling_type is not None:
+            dwelling_type_labels = {
+                DwellingType.SMALL_APARTMENT: "departamento pequeño",
+                DwellingType.LARGE_APARTMENT: "departamento amplio",
+                DwellingType.HOUSE_NO_YARD: "casa sin patio",
+                DwellingType.HOUSE_WITH_YARD: "casa con patio",
+            }
+            facts.append(
+                f"vivienda: {dwelling_type_labels[household.dwelling_type]}"
+            )
+        if household.has_children is not None:
+            facts.append(
+                "niños: " + ("sí" if household.has_children else "no")
+            )
+        if household.has_other_pets is not None:
+            facts.append(
+                "otras mascotas: "
+                + ("sí" if household.has_other_pets else "no")
+            )
+        if household.daily_hours_alone is not None:
+            facts.append(
+                f"horas sola por día: {household.daily_hours_alone}"
+            )
+
+        return (
+            "CONTEXTO ACTUAL AUTORITATIVO DEL HOGAR: "
+            + ("; ".join(facts) if facts else "perfil incompleto")
+            + ". Recalculá la recomendación con estos datos. "
+            "Ignorá cualquier recomendación anterior incompatible."
+        )
 
     async def _execute_tools(
         self,

@@ -136,6 +136,7 @@ class ConversationService:
                 context = replace(context, location=location)
             if patch.set_household:
                 context = replace(context, household=patch.household)
+                conversation.update_summary(None)
             conversation.adopter_context = context
             await unit_of_work.conversations.update(conversation)
             await unit_of_work.commit()
