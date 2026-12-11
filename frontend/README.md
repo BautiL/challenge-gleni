@@ -45,7 +45,7 @@ npm run preview    # sirve el build
 ```text
 src/
 ├── components/   # ChatLayout, MessageList, MessageBubble, ChatInput, drawer...
-├── hooks/        # useChatStream (SSE + estado) y useGeolocation
+├── hooks/        # stream, sesión de conversación y geolocalización
 ├── services/     # apiClient (REST) y sseClient (fetch + ReadableStream)
 ├── types/        # contratos alineados con los DTOs del backend
 ├── utils/        # etiquetas y formato
