@@ -75,6 +75,7 @@ def _build_orchestrator(
     conversation: Conversation,
     tool_executor=None,
     max_iterations: int = 5,
+    generate_summaries: bool = False,
 ):
     unit_of_work = InMemoryUnitOfWork(
         conversations=InMemoryConversationRepository([conversation]),
@@ -88,6 +89,7 @@ def _build_orchestrator(
         tool_executor=executor,
         user_scopes=tuple(Scope),
         max_iterations=max_iterations,
+        generate_summaries=generate_summaries,
     )
     return orchestrator, unit_of_work, llm, executor
 
@@ -119,6 +121,7 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("find_veterinarians", prompt)
         self.assertIn("list_social_accounts", prompt)
         self.assertIn("query_pet_care", prompt)
+        self.assertIn("citá las fuentes externas", prompt)
 
     def test_system_prompt_does_not_duplicate_few_shot_examples(self) -> None:
         profile = _build_profile()
@@ -265,6 +268,125 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(unit_of_work.commits, 4)
+
+    async def test_final_response_requires_citations_for_external_sources(self) -> None:
+        tool_call = LLMToolCall(
+            tool_call_id="call_1",
+            tool_name="find_veterinarians",
+            arguments={"radius_meters": 1000, "limit": 1, "open_now": None},
+        )
+        executor = FakeToolExecutor(
+            {
+                "find_veterinarians": ToolExecutionResult(
+                    succeeded=True,
+                    output={
+                        "veterinarians": [
+                            {
+                                "name": "Veterinaria",
+                                "maps_url": "https://maps.google.com/place/1",
+                            }
+                        ],
+                        "count": 1,
+                    },
+                    latency_ms=12,
+                )
+            }
+        )
+        conversation = _build_conversation()
+        orchestrator, _, _, _ = _build_orchestrator(
+            scripts=[
+                [LLMStreamCompleted(tool_calls=(tool_call,))],
+                [
+                    LLMTextDelta("Resultado."),
+                    LLMStreamCompleted(
+                        structured_output={"answer": "Resultado.", "sources": []}
+                    ),
+                ],
+            ],
+            conversation=conversation,
+            tool_executor=executor,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(turn, "Buscá veterinarias")
+        ]
+
+        self.assertEqual(events[-1].code, "LLM_PROVIDER_ERROR")
+        self.assertIn("source citations", events[-1].message)
+
+    async def test_final_response_rejects_unverified_citations(self) -> None:
+        conversation = _build_conversation()
+        orchestrator, _, _, _ = _build_orchestrator(
+            scripts=[
+                [
+                    LLMTextDelta("Resultado."),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "answer": "Resultado.",
+                            "sources": [
+                                {
+                                    "title": "Fuente inventada",
+                                    "url": "https://example.com/fake",
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            ],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(turn, "Dame una recomendación")
+        ]
+
+        self.assertEqual(events[-1].code, "LLM_PROVIDER_ERROR")
+        self.assertIn("not returned by external tools", events[-1].message)
+
+    async def test_generates_and_persists_rolling_summary(self) -> None:
+        conversation = _build_conversation()
+        orchestrator, _, llm, _ = _build_orchestrator(
+            scripts=[
+                [
+                    LLMTextDelta("Adoptarías un gato."),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "answer": "Adoptarías un gato.",
+                            "sources": [],
+                        }
+                    ),
+                ],
+                [
+                    LLMTextDelta(
+                        '{"summary":"El adoptante busca una mascota compatible."}'
+                    ),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "summary": "El adoptante busca una mascota compatible."
+                        }
+                    ),
+                ],
+            ],
+            conversation=conversation,
+            generate_summaries=True,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(turn, "Quiero adoptar")
+        ]
+
+        self.assertIsInstance(events[-1], DoneEvent)
+        self.assertEqual(
+            conversation.rolling_summary,
+            "El adoptante busca una mascota compatible.",
+        )
+        self.assertEqual(llm.calls[1]["response_schema"].name, "conversation_summary")
 
     async def test_max_iterations_rejects_pending_tools_and_emits_error(self) -> None:
         conversation = _build_conversation()

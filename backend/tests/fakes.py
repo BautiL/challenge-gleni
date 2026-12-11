@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from app.domain import (
     AgentProfile,
     Conversation,
+    LLMStreamCompleted,
     LLMStreamEvent,
+    LLMTextDelta,
     ToolExecutionContext,
     ToolExecutionResult,
     ToolInvocation,
@@ -136,12 +139,75 @@ class FakeLLM:
         profile: AgentProfile,
         messages: Sequence[Any],
         tools: Sequence[Any],
+        response_schema: Any = None,
     ) -> AsyncIterator[LLMStreamEvent]:
         self.calls.append(
-            {"profile": profile, "messages": list(messages), "tools": list(tools)}
+            {
+                "profile": profile,
+                "messages": list(messages),
+                "tools": list(tools),
+                "response_schema": response_schema,
+            }
         )
         script = self._scripts[min(self._call_index, len(self._scripts) - 1)]
         self._call_index += 1
+        if response_schema is not None:
+            text = "".join(
+                event.text for event in script if isinstance(event, LLMTextDelta)
+            )
+            completed = next(
+                (
+                    event
+                    for event in script
+                    if isinstance(event, LLMStreamCompleted)
+                ),
+                None,
+            )
+            if completed is not None and completed.structured_output is None:
+                if response_schema.name == "final_answer":
+                    sources = []
+                    for message in messages:
+                        if message.role.value != "TOOL":
+                            continue
+                        try:
+                            output = json.loads(message.content)
+                        except (TypeError, json.JSONDecodeError):
+                            continue
+                        for item in output.get("veterinarians", []):
+                            if isinstance(item.get("maps_url"), str):
+                                sources.append(
+                                    {"title": "Google Maps", "url": item["maps_url"]}
+                                )
+                        for item in output.get("accounts", []):
+                            if isinstance(item.get("profile_url"), str):
+                                sources.append(
+                                    {
+                                        "title": item.get("display_name", "Perfil"),
+                                        "url": item["profile_url"],
+                                    }
+                                )
+                        for item in output.get("guidelines", []):
+                            if isinstance(item.get("source"), str):
+                                sources.append(
+                                    {
+                                        "title": item.get("topic", "Fuente"),
+                                        "url": item["source"],
+                                    }
+                                )
+                    structured_output = {"answer": text, "sources": sources}
+                else:
+                    structured_output = {"summary": text[:500]}
+                script = [
+                    event
+                    if not isinstance(event, LLMStreamCompleted)
+                    else LLMStreamCompleted(
+                        tool_calls=event.tool_calls,
+                        token_usage=event.token_usage,
+                        finish_reason=event.finish_reason,
+                        structured_output=structured_output,
+                    )
+                    for event in script
+                ]
         for event in script:
             if isinstance(event, BaseException):
                 raise event

@@ -22,6 +22,7 @@ from app.infrastructure.ai.langchain_openai_adapter import (
     _to_token_usage,
     _to_tool_specs,
 )
+from app.infrastructure.ai.response_schemas import FINAL_RESPONSE_SCHEMA
 
 
 class _Chunk:
@@ -255,6 +256,62 @@ class LangChainAdapterStreamTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(events), 2)
         self.assertIsNone(fake_model.bound_tools)
+
+    async def test_structured_final_response_is_validated(self) -> None:
+        fake_model = _FakeChatOpenAI(
+            [
+                AIMessageChunk(
+                    content=(
+                        '{"answer":"Respuesta final.","sources":'
+                        '[{"title":"Google Maps","url":"https://maps.google.com/x"}]}'
+                    )
+                )
+            ]
+        )
+        adapter = LangChainOpenAIAdapter(api_key="sk-test")
+
+        with patch.object(adapter_module, "ChatOpenAI", return_value=fake_model):
+            events = [
+                event
+                async for event in adapter.stream(
+                    profile=self._profile(),
+                    messages=[
+                        Message(sequence_number=1, role=Role.USER, content="Hola")
+                    ],
+                    tools=[],
+                    response_schema=FINAL_RESPONSE_SCHEMA,
+                )
+            ]
+
+        self.assertEqual(events[0].text, "Respuesta final.")
+        self.assertEqual(
+            events[-1].structured_output["sources"][0]["url"],
+            "https://maps.google.com/x",
+        )
+
+    async def test_structured_final_response_rejects_invalid_schema(self) -> None:
+        fake_model = _FakeChatOpenAI(
+            [AIMessageChunk(content='{"answer":"Sin fuentes"}')]
+        )
+        adapter = LangChainOpenAIAdapter(api_key="sk-test")
+
+        with patch.object(adapter_module, "ChatOpenAI", return_value=fake_model):
+            with self.assertRaises(LLMProviderError):
+                _ = [
+                    event
+                    async for event in adapter.stream(
+                        profile=self._profile(),
+                        messages=[
+                            Message(
+                                sequence_number=1,
+                                role=Role.USER,
+                                content="Hola",
+                            )
+                        ],
+                        tools=[],
+                        response_schema=FINAL_RESPONSE_SCHEMA,
+                    )
+                ]
 
     async def test_provider_failure_is_wrapped(self) -> None:
         adapter = LangChainOpenAIAdapter(api_key="sk-test")
