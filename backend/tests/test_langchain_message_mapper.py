@@ -141,6 +141,14 @@ class LangChainToolSpecTests(unittest.TestCase):
             specs[0]["function"]["parameters"], capability.parameters_schema
         )
 
+    def test_final_response_schema_uses_supported_formats(self) -> None:
+        url_schema = FINAL_RESPONSE_SCHEMA.schema["properties"]["sources"]["items"][
+            "properties"
+        ]["url"]
+
+        self.assertEqual(url_schema["type"], "string")
+        self.assertNotIn("format", url_schema)
+
 
 class _FakeChatOpenAI:
     """Minimal stand-in for ``ChatOpenAI`` that replays chunks."""

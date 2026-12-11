@@ -10,7 +10,13 @@ from app.application.services.conversation_service import (
     AdopterContextPatch,
     ConversationService,
 )
-from app.domain import AgentProfile, Conversation, GeoLocation
+from app.domain import (
+    AgentProfile,
+    Conversation,
+    DwellingType,
+    GeoLocation,
+    HouseholdProfile,
+)
 from tests.fakes import (
     InMemoryAgentProfileRepository,
     InMemoryConversationRepository,
@@ -82,6 +88,32 @@ class ConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             updated.adopter_context.location.neighborhood_or_city, "CABA"
         )
         self.assertEqual(resolver.locations, [])
+
+    async def test_household_update_clears_stale_rolling_summary(self) -> None:
+        conversation = Conversation(
+            id=1,
+            user_id=7,
+            agent_profile_id=1,
+            rolling_summary="El adoptante vive en departamento pequeño.",
+        )
+        conversations = InMemoryConversationRepository([conversation])
+        service = self._build_service(
+            conversations,
+            _FakeLocationResolver(None),
+        )
+
+        updated = await service.update_context(
+            1,
+            user_id=7,
+            patch=AdopterContextPatch(
+                household=HouseholdProfile(
+                    dwelling_type=DwellingType.HOUSE_WITH_YARD
+                ),
+                set_household=True,
+            ),
+        )
+
+        self.assertIsNone(updated.rolling_summary)
 
     @staticmethod
     def _build_service(

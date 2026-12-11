@@ -162,6 +162,85 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sola 6 horas al día", system_prompt)
         self.assertIn("no vuelvas a preguntarlos", system_prompt)
 
+    async def test_current_household_overrides_previous_recommendation(self) -> None:
+        conversation = _build_conversation(
+            context=AdopterContext(
+                household=HouseholdProfile(
+                    dwelling_type=DwellingType.HOUSE_WITH_YARD,
+                    has_children=False,
+                    has_other_pets=True,
+                    daily_hours_alone=2,
+                )
+            ),
+            messages=[
+                Message(
+                    sequence_number=1,
+                    role=Role.USER,
+                    content="¿Qué mascota recomendas?",
+                ),
+                Message(
+                    sequence_number=2,
+                    role=Role.ASSISTANT,
+                    content="Recomiendo un gato para departamento pequeño.",
+                ),
+            ],
+        )
+        conversation.update_summary(
+            "El adoptante vive en departamento pequeño y puede adoptar un gato."
+        )
+        orchestrator, _, llm, _ = _build_orchestrator(
+            scripts=[
+                [
+                    LLMTextDelta("Recomiendo un perro."),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "answer": "Recomiendo un perro.",
+                            "sources": [],
+                        }
+                    ),
+                ],
+                [
+                    LLMTextDelta(
+                        '{"summary":"El adoptante vive en casa con patio y '
+                        'tiene otras mascotas."}'
+                    ),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "summary": (
+                                "El adoptante vive en casa con patio y tiene "
+                                "otras mascotas."
+                            )
+                        }
+                    ),
+                ],
+            ],
+            conversation=conversation,
+            generate_summaries=True,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(
+                turn, "Cambié mi hogar: ahora tengo casa con patio"
+            )
+        ]
+
+        self.assertIsInstance(events[-1], DoneEvent)
+        system_prompt = llm.calls[0]["messages"][0].content
+        self.assertIn("casa con patio", system_prompt)
+        self.assertIn("perfil actual del hogar es la fuente de verdad", system_prompt)
+        context_override = llm.calls[0]["messages"][-1].content
+        self.assertIn("CONTEXTO ACTUAL AUTORITATIVO", context_override)
+        self.assertIn("casa con patio", context_override)
+        self.assertIn("Ignorá cualquier recomendación anterior", context_override)
+        summary_prompt = llm.calls[1]["messages"][0].content
+        self.assertIn("descartá conclusiones incompatibles", summary_prompt)
+        self.assertNotIn(
+            "El adoptante vive en departamento pequeño",
+            summary_prompt,
+        )
+
     async def test_system_prompt_signals_saved_location_without_coordinates(self) -> None:
         location = GeoLocation(
             latitude=19.43,
@@ -269,7 +348,7 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(unit_of_work.commits, 4)
 
-    async def test_final_response_requires_citations_for_external_sources(self) -> None:
+    async def test_final_response_requires_a_verified_external_source(self) -> None:
         tool_call = LLMToolCall(
             tool_call_id="call_1",
             tool_name="find_veterinarians",
@@ -314,7 +393,67 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         self.assertEqual(events[-1].code, "LLM_PROVIDER_ERROR")
-        self.assertIn("source citations", events[-1].message)
+        self.assertIn("verified source citation", events[-1].message)
+
+    async def test_final_response_accepts_one_of_multiple_external_sources(
+        self,
+    ) -> None:
+        tool_call = LLMToolCall(
+            tool_call_id="call_1",
+            tool_name="find_veterinarians",
+            arguments={"radius_meters": 1000, "limit": 2, "open_now": None},
+        )
+        executor = FakeToolExecutor(
+            {
+                "find_veterinarians": ToolExecutionResult(
+                    succeeded=True,
+                    output={
+                        "veterinarians": [
+                            {
+                                "name": "Veterinaria A",
+                                "maps_url": "https://maps.google.com/place/a",
+                            },
+                            {
+                                "name": "Veterinaria B",
+                                "maps_url": "https://maps.google.com/place/b",
+                            },
+                        ],
+                        "count": 2,
+                    },
+                    latency_ms=12,
+                )
+            }
+        )
+        conversation = _build_conversation()
+        orchestrator, _, _, _ = _build_orchestrator(
+            scripts=[
+                [LLMStreamCompleted(tool_calls=(tool_call,))],
+                [
+                    LLMTextDelta("Resultado."),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "answer": "Resultado.",
+                            "sources": [
+                                {
+                                    "title": "Veterinaria A",
+                                    "url": "https://maps.google.com/place/a",
+                                }
+                            ],
+                        }
+                    ),
+                ],
+            ],
+            conversation=conversation,
+            tool_executor=executor,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(turn, "Buscá veterinarias")
+        ]
+
+        self.assertIsInstance(events[-1], DoneEvent)
 
     async def test_final_response_rejects_unverified_citations(self) -> None:
         conversation = _build_conversation()
@@ -346,6 +485,65 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(events[-1].code, "LLM_PROVIDER_ERROR")
         self.assertIn("not returned by external tools", events[-1].message)
+
+    async def test_previous_turn_sources_do_not_require_new_citations(self) -> None:
+        previous_tool_call = ToolInvocation(
+            tool_call_id="previous",
+            tool_name="find_veterinarians",
+            arguments={},
+        )
+        previous_tool_call.complete(
+            {
+                "veterinarians": [
+                    {
+                        "name": "Veterinaria",
+                        "maps_url": "https://maps.google.com/place/1",
+                    }
+                ],
+                "count": 1,
+            },
+            10,
+        )
+        conversation = _build_conversation(
+            messages=[
+                Message(sequence_number=1, role=Role.USER, content="Veterinarias"),
+                Message(
+                    sequence_number=2,
+                    role=Role.ASSISTANT,
+                    tool_invocations=[previous_tool_call],
+                ),
+                Message(
+                    sequence_number=3,
+                    role=Role.TOOL,
+                    tool_call_id="previous",
+                    content=json.dumps(previous_tool_call.output_payload),
+                ),
+            ]
+        )
+        orchestrator, _, _, _ = _build_orchestrator(
+            scripts=[
+                [
+                    LLMTextDelta("Un gato sería compatible."),
+                    LLMStreamCompleted(
+                        structured_output={
+                            "answer": "Un gato sería compatible.",
+                            "sources": [],
+                        }
+                    ),
+                ]
+            ],
+            conversation=conversation,
+        )
+
+        turn = await orchestrator.prepare(1)
+        events = [
+            event
+            async for event in orchestrator.stream(
+                turn, "¿Qué mascota recomendarías para mi hogar?"
+            )
+        ]
+
+        self.assertIsInstance(events[-1], DoneEvent)
 
     async def test_generates_and_persists_rolling_summary(self) -> None:
         conversation = _build_conversation()
