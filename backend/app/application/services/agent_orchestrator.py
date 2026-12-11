@@ -35,6 +35,7 @@ from app.application.services.turn_scope import TurnScopeFactory
 from app.domain import (
     AgentProfile,
     Conversation,
+    DwellingType,
     GeoLocation,
     HouseholdProfile,
     LLMPort,
@@ -458,20 +459,94 @@ class AgentOrchestrator:
 
     @staticmethod
     def _build_system_prompt(profile: AgentProfile, conversation: Conversation) -> str:
-        """Compose the system prompt from the profile, rolling summary and city.
+        """Compose the system prompt with the profile and available adopter context.
 
-        Coordinates and household details are deliberately excluded: they only
-        travel to the ``ToolExecutionContext``, never to the model.
+        Exact coordinates are excluded; the saved household profile is included
+        so the model can make relevant compatibility recommendations.
         """
-        parts = [profile.system_prompt.strip()]
+        profile_prompt = profile.system_prompt.strip()
+        profile_prompt = profile_prompt.replace(
+            "find_adoption_centers", "find_veterinarians"
+        )
+        profile_prompt = profile_prompt.replace(
+            "refugios o centros cercanos", "veterinarias cercanas"
+        )
+        profile_prompt = profile_prompt.replace("centros de adopción", "veterinarias")
+        profile_prompt = profile_prompt.replace(
+            "No inventes centros", "No inventes veterinarias"
+        )
+        parts = [profile_prompt]
+        parts.append(
+            "Para buscar veterinarias cercanas, usá la herramienta "
+            "find_veterinarians."
+        )
         if conversation.rolling_summary:
             parts.append(
                 "Resumen de la conversación hasta ahora:\n"
                 + conversation.rolling_summary.strip()
             )
         location = conversation.adopter_context.location
-        if location is not None and location.neighborhood_or_city:
-            parts.append(f"El adoptante se encuentra en {location.neighborhood_or_city}.")
+        if location is not None:
+            parts.append(
+                "Hay una ubicación guardada en el contexto del adoptante. "
+                "Usala automáticamente para las herramientas que la necesiten; "
+                "no le pidas que la indique de nuevo. Las coordenadas no se "
+                "incluyen en este mensaje."
+            )
+            if location.neighborhood_or_city:
+                parts.append(
+                    f"El adoptante se encuentra en {location.neighborhood_or_city}."
+                )
+        else:
+            parts.append(
+                "No hay una ubicación guardada en el contexto del adoptante. "
+                "Si una herramienta necesita una ubicación, pedísela antes de usarla."
+            )
+
+        household = conversation.adopter_context.household
+        if household is None:
+            parts.append(
+                "No hay datos del hogar guardados. Si son necesarios para una "
+                "recomendación, pedí únicamente los datos que falten."
+            )
+        else:
+            household_facts: list[str] = []
+            if household.dwelling_type is not None:
+                dwelling_type_labels = {
+                    DwellingType.SMALL_APARTMENT: "departamento pequeño",
+                    DwellingType.LARGE_APARTMENT: "departamento amplio",
+                    DwellingType.HOUSE_NO_YARD: "casa sin patio",
+                    DwellingType.HOUSE_WITH_YARD: "casa con patio",
+                }
+                household_facts.append(
+                    f"Tipo de vivienda: {dwelling_type_labels[household.dwelling_type]}."
+                )
+            if household.has_children is not None:
+                children = "sí" if household.has_children else "no"
+                household_facts.append(f"Conviven niños: {children}.")
+            if household.has_other_pets is not None:
+                other_pets = "sí" if household.has_other_pets else "no"
+                household_facts.append(f"Hay otras mascotas: {other_pets}.")
+            if household.daily_hours_alone is not None:
+                household_facts.append(
+                    f"La mascota estaría sola {household.daily_hours_alone} "
+                    "horas al día."
+                )
+
+            if household_facts:
+                parts.append(
+                    "Datos del hogar compartidos para orientar recomendaciones "
+                    "de compatibilidad:\n- "
+                    + "\n- ".join(household_facts)
+                    + "\nUsá estos datos y no vuelvas a preguntarlos. Si necesitás "
+                    "más información, preguntá solo por los datos que falten."
+                )
+            else:
+                parts.append(
+                    "Hay un perfil del hogar guardado, pero no contiene datos "
+                    "completos. Si son necesarios para una recomendación, pedí "
+                    "únicamente los datos que falten."
+                )
         return "\n\n".join(part for part in parts if part)
 
     def _build_llm_messages(
