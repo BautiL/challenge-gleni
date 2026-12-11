@@ -19,6 +19,7 @@ from typing import Any
 
 from app.domain import (
     CareGuideline,
+    PetCareSearchProviderError,
     SocialSearchProviderError,
     SocialAdoptionAccount,
     Species,
@@ -30,6 +31,7 @@ from app.domain import (
 from app.domain.exceptions import VeterinaryProviderError
 from app.domain.ports import (
     PetCareKnowledgePort,
+    PetCareSearchPort,
     SocialAccountRepository,
     SocialAccountSearchPort,
     VeterinaryClinicFinderPort,
@@ -70,10 +72,12 @@ class PetAdoptionToolExecutor:
         pet_care_knowledge: PetCareKnowledgePort,
         social_account_search: SocialAccountSearchPort | None = None,
         veterinary_clinic_finder: VeterinaryClinicFinderPort | None = None,
+        pet_care_search: PetCareSearchPort | None = None,
     ) -> None:
         self._social_accounts = social_accounts
         self._social_account_search = social_account_search
         self._pet_care_knowledge = pet_care_knowledge
+        self._pet_care_search = pet_care_search
         self._veterinary_clinic_finder = veterinary_clinic_finder
         # The orchestrator launches every tool concurrently with
         # ``asyncio.gather``, but the request-scoped ``AsyncSession`` shared by
@@ -110,6 +114,9 @@ class PetAdoptionToolExecutor:
             return self._failure("TOOL_EXECUTION_ERROR", str(exc), started_at)
         except SocialSearchProviderError as exc:
             logger.warning("Social-account search provider failed: %s", exc)
+            return self._failure("TOOL_EXECUTION_ERROR", str(exc), started_at)
+        except PetCareSearchProviderError as exc:
+            logger.warning("Pet-care search provider failed: %s", exc)
             return self._failure("TOOL_EXECUTION_ERROR", str(exc), started_at)
         except Exception as exc:  # defensive: never leak a handler exception
             logger.exception(
@@ -234,6 +241,18 @@ class PetAdoptionToolExecutor:
             guidelines = await self._pet_care_knowledge.search_guidelines(
                 query, species, context.household
             )
+        if not guidelines:
+            if self._pet_care_search is None:
+                raise _ToolError(
+                    "CARE_SEARCH_UNAVAILABLE",
+                    "No hay guías locales y la búsqueda pública no está configurada.",
+                )
+            discovered = await self._pet_care_search.search_guidelines(
+                query, species, MAX_GUIDELINES
+            )
+            async with self._db_lock:
+                await self._pet_care_knowledge.save_guidelines(discovered)
+            guidelines = discovered
         limited = guidelines[:MAX_GUIDELINES]
         return {
             "guidelines": [self._guideline_to_dict(guideline) for guideline in limited],

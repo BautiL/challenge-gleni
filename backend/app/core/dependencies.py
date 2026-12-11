@@ -40,7 +40,10 @@ from app.domain import (
 from app.infrastructure.ai.langchain_openai_adapter import LangChainOpenAIAdapter
 from app.infrastructure.ai.tool_executor import PetAdoptionToolExecutor
 from app.infrastructure.maps.google_maps_places_adapter import GoogleMapsPlacesAdapter
-from app.infrastructure.search import TavilySocialAccountSearchAdapter
+from app.infrastructure.search import (
+    TavilyPetCareSearchAdapter,
+    TavilySocialAccountSearchAdapter,
+)
 from app.repositories.care_guidelines import SqlAlchemyCareGuidelineRepository
 from app.repositories.social_adoption_accounts import SqlAlchemySocialAccountRepository
 from app.repositories.unit_of_work import SqlAlchemyUnitOfWork
@@ -116,6 +119,17 @@ def get_social_account_search() -> SocialAccountSearchPort | None:
     )
 
 
+@lru_cache(maxsize=1)
+def get_pet_care_search() -> TavilyPetCareSearchAdapter | None:
+    """Build the public pet-care search adapter when Tavily is configured."""
+    if not settings.tavily_api_key.strip():
+        return None
+    return TavilyPetCareSearchAdapter(
+        api_key=settings.tavily_api_key,
+        timeout_seconds=settings.tavily_timeout_seconds,
+    )
+
+
 def get_user_scopes() -> tuple[Scope, ...]:
     """Return every scope until user authentication exists."""
     return tuple(Scope)
@@ -127,6 +141,7 @@ def get_tool_executor(session: AsyncSession) -> ToolExecutorPort:
         social_accounts=SqlAlchemySocialAccountRepository(session),
         social_account_search=get_social_account_search(),
         pet_care_knowledge=SqlAlchemyCareGuidelineRepository(session),
+        pet_care_search=get_pet_care_search(),
         veterinary_clinic_finder=get_veterinary_clinic_finder(),
     )
 

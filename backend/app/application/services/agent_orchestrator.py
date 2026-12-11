@@ -124,7 +124,7 @@ class AgentOrchestrator:
             ConversationAccessDeniedError: if it belongs to another user.
             AgentProfileNotFoundError: if its agent profile does not exist.
         """
-        return await self._prepare(
+        return await self._prepare_turn(
             self._require_unit_of_work(),
             conversation_id,
             expected_user_id=expected_user_id,
@@ -179,7 +179,7 @@ class AgentOrchestrator:
             unit_of_work = self._require_unit_of_work()
             tool_executor = self._require_tool_executor()
             try:
-                turn = await self._prepare(
+                turn = await self._prepare_turn(
                     unit_of_work,
                     conversation_id,
                     expected_user_id=user_id,
@@ -207,7 +207,7 @@ class AgentOrchestrator:
 
         try:
             async with self._turn_scope_factory() as scope:
-                turn = await self._prepare(
+                turn = await self._prepare_turn(
                     scope.unit_of_work,
                     conversation_id,
                     expected_user_id=user_id,
@@ -240,7 +240,7 @@ class AgentOrchestrator:
                 message=f"Error interno al procesar el turno: {exc}",
             )
 
-    async def _prepare(
+    async def _prepare_turn(
         self,
         unit_of_work: UnitOfWork,
         conversation_id: int,

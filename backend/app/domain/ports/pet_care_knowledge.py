@@ -18,3 +18,7 @@ class PetCareKnowledgePort(Protocol):
     ) -> list[CareGuideline]:
         """Return guidelines relevant to ``query``, optionally filtered by species and home."""
         ...
+
+    async def save_guidelines(self, guidelines: list[CareGuideline]) -> None:
+        """Persist discovered guidelines for future queries."""
+        ...

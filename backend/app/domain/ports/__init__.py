@@ -4,6 +4,7 @@ from .agent_profile_repository import AgentProfileRepository
 from .conversation_repository import ConversationRepository
 from .llm_port import LLMPort
 from .pet_care_knowledge import PetCareKnowledgePort
+from .pet_care_search import PetCareSearchPort
 from .social_account_repository import SocialAccountRepository
 from .social_account_search import SocialAccountSearchPort
 from .tool_executor_port import ToolExecutorPort
@@ -15,6 +16,7 @@ __all__ = [
     "ConversationRepository",
     "LLMPort",
     "PetCareKnowledgePort",
+    "PetCareSearchPort",
     "SocialAccountRepository",
     "SocialAccountSearchPort",
     "ToolExecutorPort",

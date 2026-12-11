@@ -49,6 +49,10 @@ class SocialSearchProviderError(DomainError):
     """The external social-account search provider failed."""
 
 
+class PetCareSearchProviderError(DomainError):
+    """The external pet-care search provider failed."""
+
+
 class InvalidToolArgumentsError(DomainError):
     """The model produced tool arguments that do not satisfy the tool contract."""
 

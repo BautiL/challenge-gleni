@@ -40,3 +40,8 @@ class SqlAlchemyCareGuidelineRepository:
             CareGuidelineMapper.to_domain(guideline_model)
             for guideline_model in result.scalars().all()
         ]
+
+    async def save_guidelines(self, guidelines: list[CareGuideline]) -> None:
+        """Insert discovered guidelines without replacing existing records."""
+        for guideline in guidelines:
+            await self.session.merge(CareGuidelineMapper.to_model(guideline))

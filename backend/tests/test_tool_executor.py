@@ -52,10 +52,24 @@ class FakePetCare:
     def __init__(self, guidelines=()) -> None:
         self.guidelines = list(guidelines)
         self.calls = []
+        self.saved = []
 
     async def search_guidelines(self, query, species, household):
         self.calls.append((query, species, household))
         return self.guidelines
+
+    async def save_guidelines(self, guidelines):
+        self.saved.extend(guidelines)
+
+
+class FakePetCareSearch:
+    def __init__(self, guidelines=()) -> None:
+        self.guidelines = list(guidelines)
+        self.calls = []
+
+    async def search_guidelines(self, query, species, limit):
+        self.calls.append((query, species, limit))
+        return self.guidelines[:limit]
 
 
 def _executor(
@@ -64,12 +78,14 @@ def _executor(
     accounts=None,
     social_search=None,
     knowledge=None,
+    pet_care_search=None,
 ) -> PetAdoptionToolExecutor:
     return PetAdoptionToolExecutor(
         social_accounts=accounts or FakeSocialAccounts(),
         social_account_search=social_search,
         pet_care_knowledge=knowledge or FakePetCare(),
         veterinary_clinic_finder=finder,
+        pet_care_search=pet_care_search,
     )
 
 
@@ -321,6 +337,52 @@ class QueryPetCareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.output["guidelines"]), 5)
         self.assertLessEqual(len(result.output["guidelines"][0]["content"]), 1200)
 
+    async def test_searches_and_saves_guidelines_when_local_results_are_empty(self) -> None:
+        discovered = CareGuideline(
+            id="web-1",
+            species=Species.DOG,
+            topic="Cuidado del ovejero alemán",
+            content="Ejercicio diario y entrenamiento positivo.",
+            source="https://example.com/guia-ovejero-aleman",
+        )
+        knowledge = FakePetCare()
+        search = FakePetCareSearch([discovered])
+        executor = _executor(knowledge=knowledge, pet_care_search=search)
+
+        result = await executor.execute(
+            ToolInvocation(
+                tool_call_id="c1",
+                tool_name="query_pet_care",
+                arguments={
+                    "query": "cuidados para un perro ovejero alemán",
+                    "species": "DOG",
+                },
+            ),
+            ToolExecutionContext(),
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(search.calls, [
+            ("cuidados para un perro ovejero alemán", Species.DOG, 5)
+        ])
+        self.assertEqual(knowledge.saved, [discovered])
+        self.assertEqual(result.output["guidelines"][0]["source"], discovered.source)
+
+    async def test_reports_when_local_and_public_care_search_are_unavailable(self) -> None:
+        executor = _executor(knowledge=FakePetCare())
+
+        result = await executor.execute(
+            ToolInvocation(
+                tool_call_id="c1",
+                tool_name="query_pet_care",
+                arguments={"query": "cuidados de un perro", "species": "DOG"},
+            ),
+            ToolExecutionContext(),
+        )
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.output["error"], "CARE_SEARCH_UNAVAILABLE")
+
     async def test_rejects_empty_query(self) -> None:
         executor = _executor()
 
@@ -382,6 +444,9 @@ class _TrackedPetCare:
         await self._tracker.run()
         return []
 
+    async def save_guidelines(self, guidelines):
+        return None
+
 
 class SharedSessionSafetyTests(unittest.IsolatedAsyncioTestCase):
     async def test_db_handlers_serialize_access_to_the_shared_session(self) -> None:
@@ -390,6 +455,17 @@ class SharedSessionSafetyTests(unittest.IsolatedAsyncioTestCase):
             social_accounts=_TrackedSocialAccounts(tracker),
             social_account_search=FakeSocialSearch(),
             pet_care_knowledge=_TrackedPetCare(tracker),
+            pet_care_search=FakePetCareSearch(
+                [
+                    CareGuideline(
+                        id="web-concurrency",
+                        species=Species.DOG,
+                        topic="Cuidado canino",
+                        content="Ejercicio diario.",
+                        source="https://example.com/cuidado-canino",
+                    )
+                ]
+            ),
         )
         invocations = [
             ToolInvocation(
