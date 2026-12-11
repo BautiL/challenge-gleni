@@ -107,6 +107,7 @@ def get_veterinary_clinic_finder() -> VeterinaryClinicFinderPort | None:
         api_key=settings.google_maps_api_key,
         timeout_seconds=settings.google_maps_timeout_seconds,
         language_code=settings.google_maps_language_code,
+        max_retries=settings.external_api_max_retries,
     )
 
 
@@ -119,6 +120,7 @@ def get_location_resolver() -> LocationResolverPort | None:
         api_key=settings.google_maps_api_key,
         timeout_seconds=settings.google_maps_timeout_seconds,
         language_code=settings.google_maps_language_code,
+        max_retries=settings.external_api_max_retries,
     )
 
 
@@ -130,6 +132,7 @@ def get_social_account_search() -> SocialAccountSearchPort | None:
     return TavilySocialAccountSearchAdapter(
         api_key=settings.tavily_api_key,
         timeout_seconds=settings.tavily_timeout_seconds,
+        max_retries=settings.external_api_max_retries,
     )
 
 
@@ -141,6 +144,7 @@ def get_pet_care_search() -> TavilyPetCareSearchAdapter | None:
     return TavilyPetCareSearchAdapter(
         api_key=settings.tavily_api_key,
         timeout_seconds=settings.tavily_timeout_seconds,
+        max_retries=settings.external_api_max_retries,
     )
 
 
