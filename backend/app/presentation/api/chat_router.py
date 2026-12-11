@@ -21,12 +21,12 @@ from app.core.dependencies import (
     get_current_user_id,
 )
 from app.domain.exceptions import (
-    AdoptionCenterProviderError,
     AgentProfileNotFoundError,
     ConversationAccessDeniedError,
     ConversationNotFoundError,
     DomainError,
     LLMProviderError,
+    VeterinaryProviderError,
 )
 from app.presentation.schemas.chat_schemas import (
     ConversationResponse,
@@ -201,6 +201,6 @@ def _domain_error_code(exc: DomainError) -> str:
         return "AGENT_PROFILE_NOT_FOUND"
     if isinstance(exc, LLMProviderError):
         return "LLM_PROVIDER_ERROR"
-    if isinstance(exc, AdoptionCenterProviderError):
+    if isinstance(exc, VeterinaryProviderError):
         return "TOOL_EXECUTION_ERROR"
     return "DOMAIN_ERROR"

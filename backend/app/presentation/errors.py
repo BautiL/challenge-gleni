@@ -13,11 +13,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.domain.exceptions import (
-    AdoptionCenterProviderError,
     AgentProfileNotFoundError,
     ConversationAccessDeniedError,
     ConversationNotFoundError,
     LLMProviderError,
+    VeterinaryProviderError,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,10 +51,10 @@ async def _llm_provider_error(request: Request, exc: Exception) -> JSONResponse:
     return _json_error(502, str(exc))
 
 
-async def _adoption_center_provider_error(
+async def _veterinary_provider_error(
     request: Request, exc: Exception
 ) -> JSONResponse:
-    logger.error("Adoption center provider failure: %s", exc)
+    logger.error("Veterinary provider failure: %s", exc)
     return _json_error(502, str(exc))
 
 
@@ -67,5 +67,5 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AgentProfileNotFoundError, _agent_profile_not_found)
     app.add_exception_handler(LLMProviderError, _llm_provider_error)
     app.add_exception_handler(
-        AdoptionCenterProviderError, _adoption_center_provider_error
+        VeterinaryProviderError, _veterinary_provider_error
     )

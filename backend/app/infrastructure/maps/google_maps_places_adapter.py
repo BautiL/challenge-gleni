@@ -1,7 +1,7 @@
-"""Google Places (New) adapter for the ``AdoptionCenterFinderPort``.
+"""Google Places (New) adapter for the ``VeterinaryClinicFinderPort``.
 
 It calls ``places:searchNearby`` with the adopter's coordinates and maps each
-result to the domain ``AdoptionCenter`` read model, computing the distance from
+result to the domain ``VeterinaryClinic`` read model, computing the distance from
 the supplied location. No Google type leaks outside this module.
 """
 
@@ -13,17 +13,17 @@ from typing import Any
 
 import httpx
 
-from app.domain import AdoptionCenter, GeoLocation
-from app.domain.exceptions import AdoptionCenterProviderError
+from app.domain import GeoLocation, VeterinaryClinic
+from app.domain.exceptions import VeterinaryProviderError
 
 _SEARCH_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
 _EARTH_RADIUS_METERS = 6_371_000.0
 _MAX_RESULTS = 20
-_DEFAULT_INCLUDED_TYPES: tuple[str, ...] = ("animal_shelter",)
+_DEFAULT_INCLUDED_TYPES: tuple[str, ...] = ("veterinary_care",)
 
 
 class GoogleMapsPlacesAdapter:
-    """``AdoptionCenterFinderPort`` implementation backed by Google Places."""
+    """``VeterinaryClinicFinderPort`` implementation backed by Google Places."""
 
     def __init__(
         self,
@@ -46,10 +46,10 @@ class GoogleMapsPlacesAdapter:
 
     async def find_nearby(
         self, location: GeoLocation, radius_meters: int, limit: int
-    ) -> list[AdoptionCenter]:
-        """Return nearby adoption centers, nearest first."""
+    ) -> list[VeterinaryClinic]:
+        """Return nearby veterinary clinics, nearest first."""
         if not self._api_key:
-            raise AdoptionCenterProviderError(
+            raise VeterinaryProviderError(
                 "GOOGLE_MAPS_API_KEY is not configured."
             )
         if radius_meters <= 0:
@@ -60,13 +60,15 @@ class GoogleMapsPlacesAdapter:
         payload = self._build_payload(location, radius_meters, limit)
         response = await self._post(payload)
         data = self._decode(response)
-        centers = [
-            center
+        veterinarians = [
+            veterinarian
             for place in data.get("places", [])
-            if (center := self._to_adoption_center(place, location)) is not None
+            if (
+                veterinarian := self._to_veterinary_clinic(place, location)
+            ) is not None
         ]
-        centers.sort(key=lambda center: center.distance_km)
-        return centers[:limit]
+        veterinarians.sort(key=lambda clinic: clinic.distance_km)
+        return veterinarians[:limit]
 
     def _build_payload(
         self, location: GeoLocation, radius_meters: int, limit: int
@@ -104,7 +106,7 @@ class GoogleMapsPlacesAdapter:
             async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
                 return await client.post(_SEARCH_NEARBY_URL, json=payload, headers=headers)
         except httpx.HTTPError as exc:
-            raise AdoptionCenterProviderError(
+            raise VeterinaryProviderError(
                 f"Google Places request failed: {exc}"
             ) from exc
 
@@ -112,25 +114,25 @@ class GoogleMapsPlacesAdapter:
     def _decode(response: httpx.Response) -> dict[str, Any]:
         if response.status_code != 200:
             detail = response.text[:500] if response.text else "no response body"
-            raise AdoptionCenterProviderError(
+            raise VeterinaryProviderError(
                 f"Google Places returned HTTP {response.status_code}: {detail}"
             )
         try:
             data = response.json()
         except ValueError as exc:
-            raise AdoptionCenterProviderError(
+            raise VeterinaryProviderError(
                 "Google Places returned a non-JSON response."
             ) from exc
         if not isinstance(data, dict):
-            raise AdoptionCenterProviderError(
+            raise VeterinaryProviderError(
                 "Google Places returned an unexpected payload."
             )
         return data
 
     @classmethod
-    def _to_adoption_center(
+    def _to_veterinary_clinic(
         cls, place: Any, origin: GeoLocation
-    ) -> AdoptionCenter | None:
+    ) -> VeterinaryClinic | None:
         if not isinstance(place, dict):
             return None
         place_id = place.get("id")
@@ -146,7 +148,7 @@ class GoogleMapsPlacesAdapter:
         ):
             return None
 
-        center_location = GeoLocation(
+        clinic_location = GeoLocation(
             latitude=float(latitude),
             longitude=float(longitude),
         )
@@ -154,8 +156,8 @@ class GoogleMapsPlacesAdapter:
             cls._haversine_meters(
                 origin.latitude,
                 origin.longitude,
-                center_location.latitude,
-                center_location.longitude,
+                clinic_location.latitude,
+                clinic_location.longitude,
             )
             / 1000.0
         )
@@ -168,14 +170,14 @@ class GoogleMapsPlacesAdapter:
         rating = place.get("rating")
         maps_url = place.get("googleMapsUri") or (
             "https://www.google.com/maps/search/?api=1"
-            f"&query={center_location.latitude},{center_location.longitude}"
+            f"&query={clinic_location.latitude},{clinic_location.longitude}"
             f"&query_place_id={place_id}"
         )
-        return AdoptionCenter(
+        return VeterinaryClinic(
             external_place_id=str(place_id),
             name=str(name),
             address=str(place.get("formattedAddress") or ""),
-            location=center_location,
+            location=clinic_location,
             distance_km=distance_km,
             maps_url=str(maps_url),
             is_open_now=is_open_now if isinstance(is_open_now, bool) else None,

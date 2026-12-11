@@ -12,7 +12,7 @@ from app.domain import Scope, Species, ToolCapability
 
 _SPECIES_VALUES: list[str | None] = [species.value for species in Species] + [None]
 
-FIND_ADOPTION_CENTERS_SCHEMA: dict[str, Any] = {
+FIND_VETERINARIANS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "radius_meters": {
@@ -21,11 +21,11 @@ FIND_ADOPTION_CENTERS_SCHEMA: dict[str, Any] = {
         },
         "limit": {
             "type": ["integer", "null"],
-            "description": "Número máximo de centros. null usa 5.",
+            "description": "Número máximo de veterinarias. null usa 5.",
         },
         "open_now": {
             "type": ["boolean", "null"],
-            "description": "true limita a centros abiertos ahora. null no filtra.",
+            "description": "true limita a veterinarias abiertas ahora. null no filtra.",
         },
     },
     "required": ["radius_meters", "limit", "open_now"],
@@ -66,21 +66,23 @@ QUERY_PET_CARE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-FIND_ADOPTION_CENTERS = ToolCapability(
-    name="find_adoption_centers",
+FIND_VETERINARIANS = ToolCapability(
+    name="find_veterinarians",
     description=(
-        "Busca centros de adopción cerca de la ubicación del adoptante. "
-        "Devuelve nombre, dirección, distancia, horario y enlace de mapas."
+        "Busca veterinarias cerca de la ubicación del adoptante. "
+        "Devuelve nombre, dirección, distancia, horario, teléfono y enlace de mapas."
     ),
-    parameters_schema=FIND_ADOPTION_CENTERS_SCHEMA,
-    required_scopes=frozenset({Scope.FIND_ADOPTION_CENTERS}),
+    parameters_schema=FIND_VETERINARIANS_SCHEMA,
+    required_scopes=frozenset({Scope.FIND_VETERINARIANS}),
 )
 
 LIST_SOCIAL_ACCOUNTS = ToolCapability(
     name="list_social_accounts",
     description=(
-        "Lista cuentas de redes sociales verificadas que publican mascotas en "
-        "adopción para una zona y especie."
+        "Busca cuentas públicas de redes sociales que publican mascotas en "
+        "adopción para una zona y especie. Si no hay cuentas en la base local, "
+        "consulta resultados web públicos; esos perfiles no están verificados "
+        "de forma independiente."
     ),
     parameters_schema=LIST_SOCIAL_ACCOUNTS_SCHEMA,
     required_scopes=frozenset({Scope.LIST_SOCIAL_ACCOUNTS}),
@@ -99,10 +101,14 @@ QUERY_PET_CARE = ToolCapability(
 CAPABILITY_REGISTRY: dict[str, ToolCapability] = {
     capability.name: capability
     for capability in (
-        FIND_ADOPTION_CENTERS,
+        FIND_VETERINARIANS,
         LIST_SOCIAL_ACCOUNTS,
         QUERY_PET_CARE,
     )
+}
+
+_CAPABILITY_ALIASES = {
+    "find_adoption_centers": "find_veterinarians",
 }
 
 
@@ -115,10 +121,11 @@ def resolve_capabilities(names: Iterable[str]) -> list[ToolCapability]:
     resolved: list[ToolCapability] = []
     seen: set[str] = set()
     for name in names:
-        if name in seen:
+        canonical_name = _CAPABILITY_ALIASES.get(name, name)
+        if canonical_name in seen:
             continue
-        capability = CAPABILITY_REGISTRY.get(name)
+        capability = CAPABILITY_REGISTRY.get(canonical_name)
         if capability is not None:
             resolved.append(capability)
-            seen.add(name)
+            seen.add(canonical_name)
     return resolved
