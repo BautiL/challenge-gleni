@@ -11,6 +11,14 @@ from .token_usage import TokenUsage
 
 
 @dataclass(frozen=True)
+class LLMResponseSchema:
+    """JSON Schema used to constrain a non-tool model response."""
+
+    name: str
+    schema: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class LLMTextDelta:
     """A chunk of assistant text produced while streaming."""
 
@@ -33,6 +41,7 @@ class LLMStreamCompleted:
     tool_calls: tuple[LLMToolCall, ...] = ()
     token_usage: TokenUsage | None = None
     finish_reason: str | None = None
+    structured_output: dict[str, Any] | None = None
 
 
 LLMStreamEvent = LLMTextDelta | LLMStreamCompleted

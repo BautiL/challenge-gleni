@@ -2,7 +2,13 @@
 
 from .agent_profile import AgentProfile
 from .conversation import Conversation
-from .llm import LLMStreamCompleted, LLMStreamEvent, LLMTextDelta, LLMToolCall
+from .llm import (
+    LLMResponseSchema,
+    LLMStreamCompleted,
+    LLMStreamEvent,
+    LLMTextDelta,
+    LLMToolCall,
+)
 from .message import Message
 from .token_usage import TokenUsage
 from .tool_execution import ToolExecutionContext, ToolExecutionResult
@@ -12,6 +18,7 @@ __all__ = [
     "AgentProfile",
     "Conversation",
     "LLMStreamCompleted",
+    "LLMResponseSchema",
     "LLMStreamEvent",
     "LLMTextDelta",
     "LLMToolCall",
