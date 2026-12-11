@@ -12,7 +12,10 @@ import { toolActivityLabel } from '../utils/tools';
 import type { ActiveToolState } from '../types/chat';
 
 function ToolIcon({ toolName }: { toolName: string }) {
-  if (toolName === 'find_adoption_centers') {
+  if (
+    toolName === 'find_veterinarians' ||
+    toolName === 'find_adoption_centers'
+  ) {
     return <Search className="h-3.5 w-3.5" aria-hidden="true" />;
   }
   if (toolName === 'list_social_accounts') {

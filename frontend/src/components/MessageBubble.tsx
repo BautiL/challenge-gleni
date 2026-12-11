@@ -63,22 +63,32 @@ export const MessageBubble = memo(function MessageBubble({
         {content.length > 0 ? <MarkdownMessage content={content} /> : null}
 
         {hasToolInvocations ? (
-          <div className="mt-3 flex flex-wrap gap-1.5">
+          <div className="mt-3 flex flex-col gap-1.5">
             {message.tool_invocations.map((invocation) => (
-              <span
+              <div
                 key={`${invocation.tool_call_id}-${invocation.tool_name}`}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClasses(
-                  invocation.status,
-                )}`}
-                title={`${invocation.tool_name} · ${invocation.status}`}
+                className="flex flex-col items-start gap-1"
               >
-                <ToolStatusIcon status={invocation.status} />
-                {toolLabel(invocation.tool_name)} ·{' '}
-                {TOOL_STATUS_LABELS[invocation.status]}
-                {invocation.latency_ms !== null ? (
-                  <span className="opacity-60">{invocation.latency_ms} ms</span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClasses(
+                    invocation.status,
+                  )}`}
+                  title={`${toolLabel(invocation.tool_name)} · ${invocation.status}`}
+                >
+                  <ToolStatusIcon status={invocation.status} />
+                  {toolLabel(invocation.tool_name)} ·{' '}
+                  {TOOL_STATUS_LABELS[invocation.status]}
+                  {invocation.latency_ms !== null ? (
+                    <span className="opacity-60">{invocation.latency_ms} ms</span>
+                  ) : null}
+                </span>
+                {invocation.status === 'FAILED' &&
+                typeof invocation.output?.message === 'string' ? (
+                  <span className="pl-1 text-xs text-red-700">
+                    {invocation.output.message}
+                  </span>
                 ) : null}
-              </span>
+              </div>
             ))}
           </div>
         ) : null}

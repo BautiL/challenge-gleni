@@ -233,7 +233,7 @@ export function AdopterContextDrawer({
                 </p>
               ) : (
                 <p className="mt-0.5 text-xs leading-relaxed text-stone-500">
-                  Compartí tu GPS para encontrar centros de adopción cercanos.
+                  Compartí tu GPS para encontrar veterinarias cercanas.
                 </p>
               )}
             </div>

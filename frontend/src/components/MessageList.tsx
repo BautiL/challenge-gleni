@@ -8,7 +8,7 @@ import type { ActiveToolState, Message } from '../types/chat';
 const SUGGESTIONS: ReadonlyArray<string> = [
   'Quiero adoptar un perro y vivo en un departamento chico.',
   '¿Qué cuidados necesita un gato adoptado?',
-  'Mostrame centros de adopción cerca de mi ubicación.',
+  'Mostrame veterinarias cerca de mi ubicación.',
 ];
 
 function TypingDots() {
@@ -68,7 +68,7 @@ function EmptyState({ onSuggestion }: { onSuggestion: (text: string) => void }) 
       </h2>
       <p className="mt-2 max-w-md text-sm leading-relaxed text-stone-500">
         Contame cómo es tu hogar y qué estás buscando. Puedo recomendarte
-        centros de adopción cercanos, cuentas verificadas y guías de cuidado.
+        veterinarias cercanas, cuentas verificadas y guías de cuidado.
       </p>
 
       <div className="mt-7 grid w-full max-w-xl gap-2 sm:grid-cols-3">
