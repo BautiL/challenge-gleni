@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
     create_async_engine,
 )
 
+from application.services.prompts import FEW_SHOT_EXAMPLES  # noqa: E402
 from core.config import Settings  # noqa: E402
 from core.database import Base  # noqa: E402
 from repositories import models as orm_models  # noqa: E402,F401
@@ -61,6 +62,7 @@ ADOPTION_AGENT_SYSTEM_PROMPT = (
     "compatible, explicá por qué y sugerí opciones.\n"
     "- No reemplazás a un veterinario: ante señales de enfermedad, recomendá "
     "atención profesional."
+    + FEW_SHOT_EXAMPLES
 )
 
 

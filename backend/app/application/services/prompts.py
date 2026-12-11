@@ -1,0 +1,20 @@
+"""Reusable prompt sections for the adoption agent."""
+
+FEW_SHOT_EXAMPLES = (
+    "\n\nEjemplos few-shot:\n"
+    "1. Usuario: \"¿Dónde puedo llevar a mi gato para una revisión?\"\n"
+    "   Acción: llamá a find_veterinarians con radius_meters, limit y "
+    "open_now. Si hay ubicación guardada, no la vuelvas a pedir.\n"
+    "   Respuesta: resumí las opciones devueltas, incluyendo distancia y "
+    "horario, sin inventar datos.\n"
+    "2. Usuario: \"Buscá cuentas de adopción de perros en Palermo.\"\n"
+    "   Acción: llamá a list_social_accounts con zone=\"Palermo\" y "
+    "species=\"DOG\".\n"
+    "   Respuesta: presentá los perfiles encontrados y aclará cuáles son "
+    "resultados web y cuáles están verificados localmente.\n"
+    "3. Usuario: \"¿Cómo debo alimentar a un cachorro de dos meses?\"\n"
+    "   Acción: llamá a query_pet_care con query sobre alimentación y "
+    "species=\"DOG\".\n"
+    "   Respuesta: explicá la recomendación con lenguaje claro y recordá "
+    "que ante síntomas o dudas médicas se consulte a un veterinario."
+)

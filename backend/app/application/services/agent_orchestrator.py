@@ -31,6 +31,7 @@ from app.application.services.events import (
     ToolResultEvent,
 )
 from app.application.services.history import HistoryPolicy
+from app.application.services.prompts import FEW_SHOT_EXAMPLES
 from app.application.services.turn_scope import TurnScopeFactory
 from app.domain import (
     AgentProfile,
@@ -476,6 +477,8 @@ class AgentOrchestrator:
             "No inventes centros", "No inventes veterinarias"
         )
         parts = [profile_prompt]
+        if "Ejemplos few-shot:" not in profile_prompt:
+            parts.append(FEW_SHOT_EXAMPLES.strip())
         parts.append(
             "Para buscar veterinarias cercanas, usá la herramienta "
             "find_veterinarians."
