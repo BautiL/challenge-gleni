@@ -15,6 +15,7 @@ import httpx
 
 from app.domain import GeoLocation, VeterinaryClinic
 from app.domain.exceptions import VeterinaryProviderError
+from app.infrastructure.http_retry import request_with_rate_limit_retry
 
 _SEARCH_NEARBY_URL = "https://places.googleapis.com/v1/places:searchNearby"
 _EARTH_RADIUS_METERS = 6_371_000.0
@@ -32,16 +33,20 @@ class GoogleMapsPlacesAdapter:
         timeout_seconds: float = 10.0,
         language_code: str = "es",
         included_types: Sequence[str] = _DEFAULT_INCLUDED_TYPES,
+        max_retries: int = 2,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if not included_types:
             raise ValueError("included_types must contain at least one place type")
+        if max_retries < 0:
+            raise ValueError("max_retries cannot be negative")
         self._api_key = api_key.strip()
         self._timeout_seconds = timeout_seconds
         self._language_code = language_code
         self._included_types = tuple(included_types)
+        self._max_retries = max_retries
         self._client = client
 
     async def find_nearby(
@@ -100,11 +105,19 @@ class GoogleMapsPlacesAdapter:
         }
         try:
             if self._client is not None:
-                return await self._client.post(
-                    _SEARCH_NEARBY_URL, json=payload, headers=headers
+                return await request_with_rate_limit_retry(
+                    lambda: self._client.post(
+                        _SEARCH_NEARBY_URL, json=payload, headers=headers
+                    ),
+                    max_retries=self._max_retries,
                 )
             async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
-                return await client.post(_SEARCH_NEARBY_URL, json=payload, headers=headers)
+                return await request_with_rate_limit_retry(
+                    lambda: client.post(
+                        _SEARCH_NEARBY_URL, json=payload, headers=headers
+                    ),
+                    max_retries=self._max_retries,
+                )
         except httpx.HTTPError as exc:
             raise VeterinaryProviderError(
                 f"Google Places request failed: {exc}"
@@ -114,6 +127,10 @@ class GoogleMapsPlacesAdapter:
     def _decode(response: httpx.Response) -> dict[str, Any]:
         if response.status_code != 200:
             detail = response.text[:500] if response.text else "no response body"
+            if response.status_code == 429:
+                raise VeterinaryProviderError(
+                    "Google Places rate limit exceeded after retries."
+                )
             raise VeterinaryProviderError(
                 f"Google Places returned HTTP {response.status_code}: {detail}"
             )

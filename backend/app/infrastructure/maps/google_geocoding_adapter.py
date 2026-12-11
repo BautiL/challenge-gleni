@@ -8,6 +8,7 @@ import httpx
 
 from app.domain import GeoLocation
 from app.domain.exceptions import LocationProviderError
+from app.infrastructure.http_retry import request_with_rate_limit_retry
 
 _GEOCODING_URL = "https://maps.googleapis.com/maps/api/geocode/json"
 _PLACE_TYPES = ("neighborhood", "sublocality", "locality")
@@ -22,13 +23,17 @@ class GoogleGeocodingAdapter:
         api_key: str,
         timeout_seconds: float = 10.0,
         language_code: str = "es",
+        max_retries: int = 2,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
+        if max_retries < 0:
+            raise ValueError("max_retries cannot be negative")
         self._api_key = api_key.strip()
         self._timeout_seconds = timeout_seconds
         self._language_code = language_code
+        self._max_retries = max_retries
         self._client = client
 
     async def resolve(self, location: GeoLocation) -> str | None:
@@ -59,11 +64,17 @@ class GoogleGeocodingAdapter:
     async def _get(self, params: dict[str, str]) -> httpx.Response:
         try:
             if self._client is not None:
-                return await self._client.get(_GEOCODING_URL, params=params)
+                return await request_with_rate_limit_retry(
+                    lambda: self._client.get(_GEOCODING_URL, params=params),
+                    max_retries=self._max_retries,
+                )
             async with httpx.AsyncClient(
                 timeout=self._timeout_seconds
             ) as client:
-                return await client.get(_GEOCODING_URL, params=params)
+                return await request_with_rate_limit_retry(
+                    lambda: client.get(_GEOCODING_URL, params=params),
+                    max_retries=self._max_retries,
+                )
         except httpx.HTTPError as exc:
             raise LocationProviderError(
                 f"Google Geocoding request failed: {exc}"
@@ -73,6 +84,10 @@ class GoogleGeocodingAdapter:
     def _decode(response: httpx.Response) -> dict[str, Any]:
         if response.status_code != 200:
             detail = response.text[:500] if response.text else "no response body"
+            if response.status_code == 429:
+                raise LocationProviderError(
+                    "Google Geocoding rate limit exceeded after retries."
+                )
             raise LocationProviderError(
                 f"Google Geocoding returned HTTP {response.status_code}: {detail}"
             )

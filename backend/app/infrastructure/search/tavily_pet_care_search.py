@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.domain import CareGuideline, PetCareSearchProviderError, Species
+from app.infrastructure.http_retry import request_with_rate_limit_retry
 
 _SEARCH_URL = "https://api.tavily.com/search"
 _SPECIES_QUERY = {
@@ -27,12 +28,16 @@ class TavilyPetCareSearchAdapter:
         *,
         api_key: str,
         timeout_seconds: float = 10.0,
+        max_retries: int = 2,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
+        if max_retries < 0:
+            raise ValueError("max_retries cannot be negative")
         self._api_key = api_key.strip()
         self._timeout_seconds = timeout_seconds
+        self._max_retries = max_retries
         self._client = client
 
     async def search_guidelines(
@@ -81,11 +86,19 @@ class TavilyPetCareSearchAdapter:
         }
         try:
             if self._client is not None:
-                return await self._client.post(
-                    _SEARCH_URL, json=payload, headers=headers
+                return await request_with_rate_limit_retry(
+                    lambda: self._client.post(
+                        _SEARCH_URL, json=payload, headers=headers
+                    ),
+                    max_retries=self._max_retries,
                 )
             async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
-                return await client.post(_SEARCH_URL, json=payload, headers=headers)
+                return await request_with_rate_limit_retry(
+                    lambda: client.post(
+                        _SEARCH_URL, json=payload, headers=headers
+                    ),
+                    max_retries=self._max_retries,
+                )
         except httpx.HTTPError as exc:
             raise PetCareSearchProviderError(
                 f"Tavily search request failed: {exc}"
@@ -95,6 +108,10 @@ class TavilyPetCareSearchAdapter:
     def _decode(response: httpx.Response) -> dict[str, Any]:
         if response.status_code != 200:
             detail = response.text[:500] if response.text else "no response body"
+            if response.status_code == 429:
+                raise PetCareSearchProviderError(
+                    "Tavily rate limit exceeded after retries."
+                )
             raise PetCareSearchProviderError(
                 f"Tavily returned HTTP {response.status_code}: {detail}"
             )
