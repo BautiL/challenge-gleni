@@ -1,7 +1,11 @@
 """Application settings loaded from environment variables / ``.env`` file."""
 
-from pydantic import AliasChoices, Field
+import json
+from typing import Annotated
+
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings.sources import NoDecode
 
 _LOCAL_ENVIRONMENTS = frozenset({"local", "dev", "development", "test"})
 
@@ -54,12 +58,34 @@ class Settings(BaseSettings):
     default_user_id: int = Field(default=1, ge=1)
 
     # CORS for the Vite development server.
-    cors_allow_origins: list[str] = Field(
+    cors_allow_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [
             "http://localhost:5173",
             "http://127.0.0.1:5173",
         ]
     )
+
+    @field_validator("cors_allow_origins", mode="before")
+    @classmethod
+    def parse_cors_allow_origins(cls, value: object) -> object:
+        """Accept JSON arrays or comma-separated origins from environment variables."""
+        if not isinstance(value, str):
+            return value
+
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            parsed = value.split(",")
+
+        if not isinstance(parsed, list) or not all(
+            isinstance(origin, str) for origin in parsed
+        ):
+            raise ValueError("CORS_ALLOW_ORIGINS must be a JSON list or comma-separated string")
+
+        origins = [origin.strip() for origin in parsed if origin.strip()]
+        if not origins:
+            raise ValueError("CORS_ALLOW_ORIGINS must contain at least one origin")
+        return origins
 
     @property
     def is_local_environment(self) -> bool:
