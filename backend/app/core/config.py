@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     google_maps_timeout_seconds: float = Field(default=10.0, gt=0)
     google_maps_language_code: str = "es"
 
+    # Tavily public web search for social adoption accounts.
+    tavily_api_key: str = ""
+    tavily_timeout_seconds: float = Field(default=10.0, gt=0)
+
     # Agent orchestration.
     agent_max_iterations: int = Field(default=5, ge=1)
     history_max_messages: int = Field(default=20, ge=1)

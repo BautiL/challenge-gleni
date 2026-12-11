@@ -8,11 +8,11 @@ any other infrastructure concern.
 
 from .adoption import (
     AdopterContext,
-    AdoptionCenter,
     CareGuideline,
     GeoLocation,
     HouseholdProfile,
     SocialAdoptionAccount,
+    VeterinaryClinic,
 )
 from .conversational import (
     AgentProfile,
@@ -38,31 +38,30 @@ from .enums import (
     ToolInvocationStatus,
 )
 from .exceptions import (
-    AdoptionCenterProviderError,
     AgentProfileNotFoundError,
     ConversationAccessDeniedError,
     ConversationNotFoundError,
     DomainError,
     InvalidToolArgumentsError,
     LLMProviderError,
+    SocialSearchProviderError,
     ToolExecutionError,
+    VeterinaryProviderError,
 )
 from .ports import (
-    AdoptionCenterFinderPort,
     AgentProfileRepository,
     ConversationRepository,
     LLMPort,
     PetCareKnowledgePort,
     SocialAccountRepository,
+    SocialAccountSearchPort,
     ToolExecutorPort,
     UnitOfWork,
+    VeterinaryClinicFinderPort,
 )
 
 __all__ = [
     "AdopterContext",
-    "AdoptionCenter",
-    "AdoptionCenterFinderPort",
-    "AdoptionCenterProviderError",
     "AgentProfile",
     "AgentProfileNotFoundError",
     "AgentProfileRepository",
@@ -88,7 +87,9 @@ __all__ = [
     "Role",
     "Scope",
     "SocialAccountRepository",
+    "SocialAccountSearchPort",
     "SocialAdoptionAccount",
+    "SocialSearchProviderError",
     "SocialPlatform",
     "Species",
     "TokenUsage",
@@ -100,4 +101,7 @@ __all__ = [
     "ToolInvocation",
     "ToolInvocationStatus",
     "UnitOfWork",
+    "VeterinaryClinic",
+    "VeterinaryClinicFinderPort",
+    "VeterinaryProviderError",
 ]

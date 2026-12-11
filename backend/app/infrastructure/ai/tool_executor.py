@@ -12,23 +12,27 @@ model can recover; unexpected exceptions are caught by the orchestrator.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.domain import (
-    AdoptionCenter,
     CareGuideline,
+    SocialSearchProviderError,
     SocialAdoptionAccount,
     Species,
     ToolExecutionContext,
     ToolExecutionResult,
     ToolInvocation,
+    VeterinaryClinic,
 )
+from app.domain.exceptions import VeterinaryProviderError
 from app.domain.ports import (
-    AdoptionCenterFinderPort,
     PetCareKnowledgePort,
     SocialAccountRepository,
+    SocialAccountSearchPort,
+    VeterinaryClinicFinderPort,
 )
 
 DEFAULT_RADIUS_METERS = 5000
@@ -40,6 +44,9 @@ MAX_LIMIT = 10
 MAX_CARE_QUERY_CHARS = 500
 MAX_GUIDELINES = 5
 MAX_GUIDELINE_CONTENT_CHARS = 1200
+MAX_SOCIAL_ACCOUNTS = 5
+
+logger = logging.getLogger(__name__)
 
 _ToolHandler = Callable[[dict[str, Any], ToolExecutionContext], Awaitable[dict[str, Any]]]
 
@@ -61,11 +68,13 @@ class PetAdoptionToolExecutor:
         *,
         social_accounts: SocialAccountRepository,
         pet_care_knowledge: PetCareKnowledgePort,
-        adoption_center_finder: AdoptionCenterFinderPort | None = None,
+        social_account_search: SocialAccountSearchPort | None = None,
+        veterinary_clinic_finder: VeterinaryClinicFinderPort | None = None,
     ) -> None:
         self._social_accounts = social_accounts
+        self._social_account_search = social_account_search
         self._pet_care_knowledge = pet_care_knowledge
-        self._adoption_center_finder = adoption_center_finder
+        self._veterinary_clinic_finder = veterinary_clinic_finder
         # The orchestrator launches every tool concurrently with
         # ``asyncio.gather``, but the request-scoped ``AsyncSession`` shared by
         # the read repositories is not safe for concurrent use. DB-bound
@@ -73,7 +82,7 @@ class PetAdoptionToolExecutor:
         # finder) still runs concurrently.
         self._db_lock = asyncio.Lock()
         self._handlers: dict[str, _ToolHandler] = {
-            "find_adoption_centers": self._find_adoption_centers,
+            "find_veterinarians": self._find_veterinarians,
             "list_social_accounts": self._list_social_accounts,
             "query_pet_care": self._query_pet_care,
         }
@@ -96,7 +105,16 @@ class PetAdoptionToolExecutor:
             output = await handler(invocation.arguments, context)
         except _ToolError as exc:
             return self._failure(exc.code, exc.message, started_at)
+        except VeterinaryProviderError as exc:
+            logger.warning("Veterinary provider failed: %s", exc)
+            return self._failure("TOOL_EXECUTION_ERROR", str(exc), started_at)
+        except SocialSearchProviderError as exc:
+            logger.warning("Social-account search provider failed: %s", exc)
+            return self._failure("TOOL_EXECUTION_ERROR", str(exc), started_at)
         except Exception as exc:  # defensive: never leak a handler exception
+            logger.exception(
+                "Unexpected failure executing tool '%s'", invocation.tool_name
+            )
             return self._failure(
                 "TOOL_EXECUTION_ERROR",
                 str(exc) or f"La herramienta '{invocation.tool_name}' falló.",
@@ -108,7 +126,7 @@ class PetAdoptionToolExecutor:
             latency_ms=self._elapsed_ms(started_at),
         )
 
-    async def _find_adoption_centers(
+    async def _find_veterinarians(
         self, arguments: dict[str, Any], context: ToolExecutionContext
     ) -> dict[str, Any]:
         radius_meters = self._optional_int(
@@ -133,22 +151,26 @@ class PetAdoptionToolExecutor:
         if context.location is None:
             raise _ToolError(
                 "LOCATION_REQUIRED",
-                "Necesito la ubicación del adoptante para buscar centros de adopción.",
+                "Necesito la ubicación del adoptante para buscar veterinarias.",
             )
-        if self._adoption_center_finder is None:
+        if self._veterinary_clinic_finder is None:
             raise _ToolError(
                 "FINDER_UNAVAILABLE",
-                "El proveedor de centros de adopción no está configurado.",
+                "El proveedor de veterinarias no está configurado.",
             )
 
-        centers = await self._adoption_center_finder.find_nearby(
+        veterinarians = await self._veterinary_clinic_finder.find_nearby(
             context.location, radius_meters, limit
         )
         if open_now is True:
-            centers = [center for center in centers if center.is_open_now]
+            veterinarians = [
+                clinic for clinic in veterinarians if clinic.is_open_now
+            ]
         return {
-            "centers": [self._center_to_dict(center) for center in centers],
-            "count": len(centers),
+            "veterinarians": [
+                self._veterinarian_to_dict(clinic) for clinic in veterinarians
+            ],
+            "count": len(veterinarians),
         }
 
     async def _list_social_accounts(
@@ -162,13 +184,36 @@ class PetAdoptionToolExecutor:
             raise _ToolError("INVALID_ARGUMENTS", "'zone' no puede estar vacío.")
         if zone is None and context.location is not None:
             zone = context.location.neighborhood_or_city
+            if zone is not None:
+                zone = zone.strip() or None
 
         species = self._parse_species(arguments.get("species"))
         async with self._db_lock:
             accounts = await self._social_accounts.find_by_zone_and_species(zone, species)
+        if accounts:
+            return {
+                "accounts": [self._account_to_dict(account) for account in accounts],
+                "count": len(accounts),
+                "source": "curated_database",
+            }
+        if zone is None:
+            raise _ToolError(
+                "ZONE_REQUIRED",
+                "Necesito una ciudad o barrio para buscar cuentas públicas de adopción.",
+            )
+        if self._social_account_search is None:
+            raise _ToolError(
+                "SEARCH_UNAVAILABLE",
+                "La búsqueda pública no está configurada. Configurá TAVILY_API_KEY "
+                "para encontrar cuentas en redes sociales.",
+            )
+        accounts = await self._social_account_search.search_accounts(
+            zone, species, MAX_SOCIAL_ACCOUNTS
+        )
         return {
             "accounts": [self._account_to_dict(account) for account in accounts],
             "count": len(accounts),
+            "source": "public_web_search",
         }
 
     async def _query_pet_care(
@@ -218,15 +263,15 @@ class PetAdoptionToolExecutor:
             ) from exc
 
     @staticmethod
-    def _center_to_dict(center: AdoptionCenter) -> dict[str, Any]:
+    def _veterinarian_to_dict(clinic: VeterinaryClinic) -> dict[str, Any]:
         return {
-            "name": center.name,
-            "address": center.address,
-            "distance_km": round(center.distance_km, 2),
-            "is_open_now": center.is_open_now,
-            "rating": center.rating,
-            "phone_number": center.phone_number,
-            "maps_url": center.maps_url,
+            "name": clinic.name,
+            "address": clinic.address,
+            "distance_km": round(clinic.distance_km, 2),
+            "is_open_now": clinic.is_open_now,
+            "rating": clinic.rating,
+            "phone_number": clinic.phone_number,
+            "maps_url": clinic.maps_url,
         }
 
     @staticmethod

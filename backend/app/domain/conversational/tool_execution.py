@@ -10,8 +10,8 @@ from ..adoption.context import GeoLocation, HouseholdProfile
 class ToolExecutionContext:
     """Session-derived data injected deterministically into every tool call.
 
-    The model never receives nor produces these values: the orchestrator reads
-    them from ``conversation.adopter_context`` and hands them to the executor.
+    Exact coordinates stay out of the model context. Selected household fields
+    are also summarized in the system prompt for compatibility recommendations.
     """
 
     location: GeoLocation | None = None

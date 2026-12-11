@@ -30,15 +30,17 @@ from app.application.services.turn_scope import (
 from app.core.config import settings
 from app.core.database import async_session_factory, database_engine
 from app.domain import (
-    AdoptionCenterFinderPort,
     LLMPort,
+    SocialAccountSearchPort,
     Scope,
     ToolExecutorPort,
     UnitOfWork,
+    VeterinaryClinicFinderPort,
 )
 from app.infrastructure.ai.langchain_openai_adapter import LangChainOpenAIAdapter
 from app.infrastructure.ai.tool_executor import PetAdoptionToolExecutor
 from app.infrastructure.maps.google_maps_places_adapter import GoogleMapsPlacesAdapter
+from app.infrastructure.search import TavilySocialAccountSearchAdapter
 from app.repositories.care_guidelines import SqlAlchemyCareGuidelineRepository
 from app.repositories.social_adoption_accounts import SqlAlchemySocialAccountRepository
 from app.repositories.unit_of_work import SqlAlchemyUnitOfWork
@@ -92,14 +94,25 @@ def get_llm_port() -> LLMPort:
 
 
 @lru_cache(maxsize=1)
-def get_adoption_center_finder() -> AdoptionCenterFinderPort | None:
-    """Build the Google Places finder when an API key is configured."""
+def get_veterinary_clinic_finder() -> VeterinaryClinicFinderPort | None:
+    """Build the Google Places veterinarian finder when an API key is configured."""
     if not settings.google_maps_api_key.strip():
         return None
     return GoogleMapsPlacesAdapter(
         api_key=settings.google_maps_api_key,
         timeout_seconds=settings.google_maps_timeout_seconds,
         language_code=settings.google_maps_language_code,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_social_account_search() -> SocialAccountSearchPort | None:
+    """Build the Tavily account search when an API key is configured."""
+    if not settings.tavily_api_key.strip():
+        return None
+    return TavilySocialAccountSearchAdapter(
+        api_key=settings.tavily_api_key,
+        timeout_seconds=settings.tavily_timeout_seconds,
     )
 
 
@@ -112,8 +125,9 @@ def get_tool_executor(session: AsyncSession) -> ToolExecutorPort:
     """Build the tool executor around an externally owned session."""
     return PetAdoptionToolExecutor(
         social_accounts=SqlAlchemySocialAccountRepository(session),
+        social_account_search=get_social_account_search(),
         pet_care_knowledge=SqlAlchemyCareGuidelineRepository(session),
-        adoption_center_finder=get_adoption_center_finder(),
+        veterinary_clinic_finder=get_veterinary_clinic_finder(),
     )
 
 

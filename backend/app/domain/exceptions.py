@@ -41,8 +41,12 @@ class LLMProviderError(DomainError):
     """The LLM provider failed (timeout, rate limit, interrupted stream, ...)."""
 
 
-class AdoptionCenterProviderError(DomainError):
-    """The external adoption-center provider (e.g. Google Places) failed."""
+class VeterinaryProviderError(DomainError):
+    """The external veterinary provider (e.g. Google Places) failed."""
+
+
+class SocialSearchProviderError(DomainError):
+    """The external social-account search provider failed."""
 
 
 class InvalidToolArgumentsError(DomainError):
