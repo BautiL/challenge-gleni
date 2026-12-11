@@ -23,6 +23,7 @@ from langchain_openai import ChatOpenAI
 from app.domain import (
     AgentProfile,
     LLMStreamCompleted,
+    LLMResponseSchema,
     LLMStreamEvent,
     LLMTextDelta,
     LLMToolCall,
@@ -32,6 +33,10 @@ from app.domain import (
     ToolCapability,
 )
 from app.domain.exceptions import LLMProviderError
+from app.infrastructure.ai.response_schemas import (
+    ConversationSummary,
+    FinalAnswer,
+)
 
 
 class LangChainOpenAIAdapter:
@@ -60,16 +65,29 @@ class LangChainOpenAIAdapter:
         profile: AgentProfile,
         messages: Sequence[Message],
         tools: Sequence[ToolCapability],
+        response_schema: LLMResponseSchema | None = None,
     ) -> AsyncIterator[LLMStreamEvent]:
         """Stream assistant deltas and finish with ``LLMStreamCompleted``."""
+        model_kwargs: dict[str, Any] = {
+            "model": profile.model_name,
+            "temperature": profile.temperature,
+            "api_key": self._api_key,
+            "timeout": self._timeout_seconds,
+            "max_retries": self._max_retries,
+            "streaming": True,
+            "stream_usage": True,
+        }
+        if response_schema is not None:
+            model_kwargs["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": response_schema.name,
+                    "strict": True,
+                    "schema": response_schema.schema,
+                },
+            }
         model = ChatOpenAI(
-            model=profile.model_name,
-            temperature=profile.temperature,
-            api_key=self._api_key,
-            timeout=self._timeout_seconds,
-            max_retries=self._max_retries,
-            streaming=True,
-            stream_usage=True,
+            **model_kwargs,
         )
         runnable = (
             model.bind_tools(_to_tool_specs(tools), strict=True) if tools else model
@@ -80,13 +98,36 @@ class LangChainOpenAIAdapter:
         try:
             async for chunk in runnable.astream(langchain_messages):
                 text = chunk.content
-                if isinstance(text, str) and text:
-                    yield LLMTextDelta(text=text)
                 accumulated = chunk if accumulated is None else accumulated + chunk
         except Exception as exc:
             raise LLMProviderError(f"OpenAI stream failed: {exc}") from exc
 
-        yield _to_completed(accumulated)
+        completed = _to_completed(accumulated)
+        if response_schema is not None and completed.tool_calls:
+            yield completed
+            return
+        if response_schema is None:
+            if accumulated is not None:
+                text = accumulated.content
+                if isinstance(text, str) and text:
+                    yield LLMTextDelta(text=text)
+            yield completed
+            return
+
+        structured_output = _validate_structured_output(
+            accumulated, response_schema
+        )
+        text = (
+            structured_output["answer"]
+            if response_schema.name == "final_answer"
+            else structured_output["summary"]
+        )
+        yield LLMTextDelta(text=text)
+        yield LLMStreamCompleted(
+            token_usage=completed.token_usage,
+            finish_reason=completed.finish_reason,
+            structured_output=structured_output,
+        )
 
 
 def _to_tool_specs(tools: Sequence[ToolCapability]) -> list[dict[str, Any]]:
@@ -181,6 +222,35 @@ def _to_completed(message: Any) -> LLMStreamCompleted:
         token_usage=_to_token_usage(getattr(message, "usage_metadata", None)),
         finish_reason=response_metadata.get("finish_reason"),
     )
+
+
+def _validate_structured_output(
+    message: Any, response_schema: LLMResponseSchema
+) -> dict[str, Any]:
+    content = getattr(message, "content", None)
+    if not isinstance(content, str):
+        raise LLMProviderError("The model did not return a structured response.")
+    try:
+        raw_output = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise LLMProviderError(
+            "The model returned invalid JSON for the structured response."
+        ) from exc
+
+    try:
+        if response_schema.name == "final_answer":
+            validated = FinalAnswer.model_validate(raw_output)
+        elif response_schema.name == "conversation_summary":
+            validated = ConversationSummary.model_validate(raw_output)
+        else:
+            raise LLMProviderError(
+                f"Unsupported structured response schema: {response_schema.name}"
+            )
+    except ValueError as exc:
+        raise LLMProviderError(
+            f"The model response failed schema validation: {exc}"
+        ) from exc
+    return validated.model_dump(mode="json")
 
 
 def _to_token_usage(metadata: Any) -> TokenUsage | None:

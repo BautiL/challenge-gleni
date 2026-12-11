@@ -212,6 +212,7 @@ def get_agent_orchestrator(
         user_scopes=get_user_scopes(),
         max_iterations=settings.agent_max_iterations,
         history_policy=HistoryPolicy(max_messages=settings.history_max_messages),
+        generate_summaries=True,
     )
 
 

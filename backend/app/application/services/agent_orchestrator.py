@@ -20,6 +20,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from app.application.services.capabilities import resolve_capabilities
 from app.application.services.events import (
@@ -32,6 +33,10 @@ from app.application.services.events import (
 )
 from app.application.services.history import HistoryPolicy
 from app.application.services.prompts import FEW_SHOT_EXAMPLES
+from app.application.services.prompts import (
+    SOURCE_CITATION_INSTRUCTION,
+    SUMMARY_INSTRUCTION,
+)
 from app.application.services.turn_scope import TurnScopeFactory
 from app.domain import (
     AgentProfile,
@@ -57,6 +62,10 @@ from app.domain.exceptions import (
     ConversationAccessDeniedError,
     ConversationNotFoundError,
     LLMProviderError,
+)
+from app.infrastructure.ai.response_schemas import (
+    FINAL_RESPONSE_SCHEMA,
+    SUMMARY_SCHEMA,
 )
 
 MAX_ITERATIONS = 5
@@ -87,6 +96,7 @@ class AgentOrchestrator:
         turn_scope_factory: TurnScopeFactory | None = None,
         max_iterations: int = MAX_ITERATIONS,
         history_policy: HistoryPolicy | None = None,
+        generate_summaries: bool = False,
     ) -> None:
         if max_iterations < 1:
             raise ValueError(f"max_iterations must be at least 1, got {max_iterations}")
@@ -103,6 +113,7 @@ class AgentOrchestrator:
         self._user_scopes = frozenset(user_scopes)
         self._max_iterations = max_iterations
         self._history_policy = history_policy or HistoryPolicy()
+        self._generate_summaries = generate_summaries
 
     async def prepare(
         self,
@@ -351,6 +362,7 @@ class AgentOrchestrator:
                     profile=turn.profile,
                     messages=self._build_llm_messages(turn, conversation),
                     tools=turn.allowed_capabilities,
+                    response_schema=FINAL_RESPONSE_SCHEMA,
                 ):
                     if isinstance(event, LLMTextDelta):
                         assistant_text += event.text
@@ -401,15 +413,32 @@ class AgentOrchestrator:
                 ],
             )
             conversation.add_message(assistant)
-            await self._persist(unit_of_work, conversation)
 
             if not completed.tool_calls:
+                structured_output = completed.structured_output
+                if structured_output is None:
+                    raise LLMProviderError(
+                        "The model final response did not include structured output."
+                    )
+                self._validate_citations(
+                    structured_output,
+                    conversation.messages,
+                )
+                if self._generate_summaries:
+                    summary = await self._generate_summary(
+                        turn,
+                        conversation,
+                    )
+                    conversation.update_summary(summary)
+                await self._persist(unit_of_work, conversation)
                 yield DoneEvent(
                     conversation_id=conversation_id,
                     message_id=assistant.id,
                     token_usage=completed.token_usage,
                 )
                 return
+
+            await self._persist(unit_of_work, conversation)
 
             if iteration == self._max_iterations:
                 await self._reject_exhausted_tools(
@@ -458,6 +487,90 @@ class AgentOrchestrator:
                     latency_ms=result.latency_ms,
                 )
 
+    async def _generate_summary(
+        self,
+        turn: PreparedTurn,
+        conversation: Conversation,
+    ) -> str:
+        messages = [
+            Message(
+                sequence_number=0,
+                role=Role.SYSTEM,
+                content=SUMMARY_INSTRUCTION,
+            ),
+            *self._build_llm_messages(turn, conversation),
+        ]
+        structured_output: dict[str, Any] | None = None
+        async for event in self._llm.stream(
+            profile=turn.profile,
+            messages=messages,
+            tools=[],
+            response_schema=SUMMARY_SCHEMA,
+        ):
+            if isinstance(event, LLMStreamCompleted):
+                structured_output = event.structured_output
+        if structured_output is None:
+            raise LLMProviderError(
+                "The model did not return a structured conversation summary."
+            )
+        summary = structured_output.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            raise LLMProviderError(
+                "The model returned an invalid conversation summary."
+            )
+        return summary.strip()
+
+    @staticmethod
+    def _validate_citations(
+        structured_output: dict[str, Any],
+        messages: list[Message],
+    ) -> None:
+        required_urls = {
+            source
+            for message in messages
+            if message.role == Role.ASSISTANT
+            for invocation in message.tool_invocations
+            for source in AgentOrchestrator._external_sources(invocation)
+        }
+        cited_urls = {
+            citation.get("url")
+            for citation in structured_output.get("sources", [])
+            if isinstance(citation, dict)
+        }
+        missing_urls = required_urls - cited_urls
+        if missing_urls:
+            raise LLMProviderError(
+                "The final response omitted required source citations."
+            )
+        unexpected_urls = cited_urls - required_urls
+        if unexpected_urls:
+            raise LLMProviderError(
+                "The final response cited URLs not returned by external tools."
+            )
+
+    @staticmethod
+    def _external_sources(invocation: ToolInvocation) -> set[str]:
+        output = invocation.output_payload
+        if not isinstance(output, dict):
+            return set()
+        sources: set[str] = set()
+        for veterinarian in output.get("veterinarians", []):
+            if isinstance(veterinarian, dict) and isinstance(
+                veterinarian.get("maps_url"), str
+            ):
+                sources.add(veterinarian["maps_url"])
+        for account in output.get("accounts", []):
+            if isinstance(account, dict) and isinstance(
+                account.get("profile_url"), str
+            ):
+                sources.add(account["profile_url"])
+        for guideline in output.get("guidelines", []):
+            if isinstance(guideline, dict) and isinstance(
+                guideline.get("source"), str
+            ):
+                sources.add(guideline["source"])
+        return sources
+
     @staticmethod
     def _build_system_prompt(profile: AgentProfile, conversation: Conversation) -> str:
         """Compose the system prompt with the profile and available adopter context.
@@ -483,6 +596,7 @@ class AgentOrchestrator:
             "Para buscar veterinarias cercanas, usá la herramienta "
             "find_veterinarians."
         )
+        parts.append(SOURCE_CITATION_INSTRUCTION)
         if conversation.rolling_summary:
             parts.append(
                 "Resumen de la conversación hasta ahora:\n"
