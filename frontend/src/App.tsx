@@ -25,13 +25,12 @@ export default function App() {
   const { request: requestLocation } = geo;
 
   const handleShareLocation = useCallback(
-    async (reference: string) => {
+    async () => {
       const position = await requestLocation();
       const location: GeoLocation = {
         latitude: position.latitude,
         longitude: position.longitude,
-        neighborhood_or_city:
-          reference.trim().length > 0 ? reference.trim() : null,
+        neighborhood_or_city: null,
       };
       await updateContext({ location });
     },

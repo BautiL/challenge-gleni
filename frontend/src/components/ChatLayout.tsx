@@ -40,7 +40,7 @@ interface ChatLayoutProps {
   onRetry: () => void;
   onDismissError: () => void;
   onSaveHousehold: (household: HouseholdProfile) => Promise<void>;
-  onShareLocation: (reference: string) => Promise<void>;
+  onShareLocation: () => Promise<void>;
   onClearLocation: () => Promise<void>;
 }
 

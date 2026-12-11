@@ -75,7 +75,7 @@ interface AdopterContextDrawerProps {
   geoStatus: GeolocationStatus;
   geoError: string | null;
   onSaveHousehold: (household: HouseholdProfile) => Promise<void>;
-  onShareLocation: (reference: string) => Promise<void>;
+  onShareLocation: () => Promise<void>;
   onClearLocation: () => Promise<void>;
   onClose?: () => void;
 }
@@ -114,9 +114,6 @@ export function AdopterContextDrawer({
       ? String(household.daily_hours_alone)
       : '',
   );
-  const [reference, setReference] = useState<string>(
-    location?.neighborhood_or_city ?? '',
-  );
   const [justSaved, setJustSaved] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
 
@@ -138,10 +135,6 @@ export function AdopterContextDrawer({
   ]);
 
   useEffect(() => {
-    setReference(location?.neighborhood_or_city ?? '');
-  }, [location?.neighborhood_or_city]);
-
-  useEffect(() => {
     if (!justSaved) {
       return;
     }
@@ -159,7 +152,7 @@ export function AdopterContextDrawer({
   const handleShare = async () => {
     setIsSharing(true);
     try {
-      await onShareLocation(reference);
+      await onShareLocation();
     } catch {
       // Geolocation and context-update errors are surfaced by the parent.
     } finally {
@@ -237,25 +230,6 @@ export function AdopterContextDrawer({
                 </p>
               )}
             </div>
-          </div>
-
-          <div className="mt-3">
-            <label
-              htmlFor="location-reference"
-              className="text-xs font-medium text-stone-600"
-            >
-              Ciudad o barrio (opcional)
-            </label>
-            <input
-              id="location-reference"
-              type="text"
-              value={reference}
-              onChange={(event) => setReference(event.target.value)}
-              disabled={disabled}
-              placeholder="Ej. Palermo, CABA"
-              maxLength={255}
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-800 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
-            />
           </div>
 
           <div className="mt-3 flex flex-wrap gap-2">
