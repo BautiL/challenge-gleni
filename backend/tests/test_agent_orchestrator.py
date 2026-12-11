@@ -110,6 +110,29 @@ class AgentOrchestratorStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("find_adoption_centers", prompt)
         self.assertNotIn("refugios", prompt)
 
+    def test_system_prompt_includes_few_shot_examples(self) -> None:
+        prompt = AgentOrchestrator._build_system_prompt(
+            _build_profile(), _build_conversation()
+        )
+
+        self.assertIn("Ejemplos few-shot:", prompt)
+        self.assertIn("find_veterinarians", prompt)
+        self.assertIn("list_social_accounts", prompt)
+        self.assertIn("query_pet_care", prompt)
+
+    def test_system_prompt_does_not_duplicate_few_shot_examples(self) -> None:
+        profile = _build_profile()
+        profile.system_prompt += (
+            "\n\nEjemplos few-shot:\n"
+            "Usuario: ejemplo existente."
+        )
+
+        prompt = AgentOrchestrator._build_system_prompt(
+            profile, _build_conversation()
+        )
+
+        self.assertEqual(prompt.count("Ejemplos few-shot:"), 1)
+
     async def test_system_prompt_includes_saved_household_facts(self) -> None:
         conversation = _build_conversation(
             context=AdopterContext(
