@@ -22,7 +22,7 @@ from app.infrastructure.ai.langchain_openai_adapter import (
     _to_token_usage,
     _to_tool_specs,
 )
-from app.infrastructure.ai.response_schemas import FINAL_RESPONSE_SCHEMA
+from app.application.services.response_schemas import FINAL_RESPONSE_SCHEMA
 
 
 class _Chunk:

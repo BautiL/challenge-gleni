@@ -33,7 +33,7 @@ from app.domain import (
     ToolCapability,
 )
 from app.domain.exceptions import LLMProviderError
-from app.infrastructure.ai.response_schemas import (
+from app.application.services.response_schemas import (
     ConversationSummary,
     FinalAnswer,
 )
