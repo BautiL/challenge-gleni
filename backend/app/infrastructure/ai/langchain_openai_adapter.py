@@ -78,13 +78,15 @@ class LangChainOpenAIAdapter:
             "stream_usage": True,
         }
         if response_schema is not None:
-            model_kwargs["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": response_schema.name,
-                    "strict": True,
-                    "schema": response_schema.schema,
-                },
+            model_kwargs["model_kwargs"] = {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": response_schema.name,
+                        "strict": True,
+                        "schema": response_schema.schema,
+                    },
+                }
             }
         model = ChatOpenAI(
             **model_kwargs,
