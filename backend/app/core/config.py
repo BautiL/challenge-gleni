@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     tavily_timeout_seconds: float = Field(default=10.0, gt=0)
 
+    # Shared retry policy for external HTTP APIs.
+    external_api_max_retries: int = Field(default=2, ge=0)
+
     # Agent orchestration.
     agent_max_iterations: int = Field(default=5, ge=1)
     history_max_messages: int = Field(default=20, ge=1)
