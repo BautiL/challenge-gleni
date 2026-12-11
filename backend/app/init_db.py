@@ -2,7 +2,7 @@
 
 Run it once against a fresh database (Supabase or local PostgreSQL):
 
-    python scripts/init_db.py
+    uv run --project backend/app python backend/app/init_db.py
 
 The script is idempotent: existing tables and an existing ``adoption-agent``
 profile are left untouched. It reads the same ``.env`` as the API, so no extra
@@ -27,11 +27,11 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
     create_async_engine,
 )
 
-from application.services.prompts import FEW_SHOT_EXAMPLES  # noqa: E402
-from core.config import Settings  # noqa: E402
-from core.database import Base  # noqa: E402
-from repositories import models as orm_models  # noqa: E402,F401
-from repositories.models import AgentProfileModel  # noqa: E402
+from app.application.services.prompts import FEW_SHOT_EXAMPLES  # noqa: E402
+from app.core.config import Settings  # noqa: E402
+from app.core.database import Base, _build_database_url  # noqa: E402
+from app.repositories import models as orm_models  # noqa: E402,F401
+from app.repositories.models import AgentProfileModel  # noqa: E402
 
 ADOPTION_AGENT_NAME = "adoption-agent"
 ADOPTION_AGENT_MODEL = "gpt-4o-mini"
@@ -67,7 +67,7 @@ ADOPTION_AGENT_SYSTEM_PROMPT = (
 
 
 async def initialize(database_url: str) -> None:
-    engine = create_async_engine(database_url)
+    engine = create_async_engine(_build_database_url(database_url))
     try:
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
